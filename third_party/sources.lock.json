@@ -1673,7 +1673,7 @@
       "ecosystem": "debian",
       "name": "apt",
       "version": "3.0.3",
-      "url": "https://deb.debian.org/debian/pool/main/a/apt/apt_3.0.3.dsc",
+      "url": "https://snapshot.debian.org/file/75cc2d8a7adec664f1b1058dcab263372da25df5",
       "path": "debian/apt_3.0.3.dsc",
       "sha256": "ccf1666e5b268d76bf62aafb22db089a2fdae9c17d1d1c446546b3621768add7",
       "size": 3091
@@ -1682,7 +1682,7 @@
       "ecosystem": "debian",
       "name": "apt",
       "version": "3.0.3",
-      "url": "https://deb.debian.org/debian/pool/main/a/apt/apt_3.0.3.tar.xz",
+      "url": "https://snapshot.debian.org/file/d5db7bec0f62e2ef71d140c17977e6153bb2d09b",
       "path": "debian/apt_3.0.3.tar.xz",
       "sha256": "5b5f6f6d26121742a83aa80d4ed0eb0c6ce9bea259518db412edefd95760e4ef",
       "size": 2422096
@@ -1754,7 +1754,7 @@
       "ecosystem": "debian",
       "name": "base-files",
       "version": "13.8+deb13u7",
-      "url": "https://deb.debian.org/debian/pool/main/b/base-files/base-files_13.8+deb13u7.dsc",
+      "url": "https://snapshot.debian.org/file/09c6e9bef6e1c0234e4cd91d2a7ac5d52f6dc8b3",
       "path": "debian/base-files_13.8+deb13u7.dsc",
       "sha256": "6240b5a02fc32bd6d925bb7776e00c467e80d930f8cf3c4a20c299ce692dc7e4",
       "size": 1247
@@ -1763,7 +1763,7 @@
       "ecosystem": "debian",
       "name": "base-files",
       "version": "13.8+deb13u7",
-      "url": "https://deb.debian.org/debian/pool/main/b/base-files/base-files_13.8+deb13u7.tar.xz",
+      "url": "https://snapshot.debian.org/file/967e7c01534a5ffee64590239c8c22371619c1aa",
       "path": "debian/base-files_13.8+deb13u7.tar.xz",
       "sha256": "be32803b9408ac9aa46b96f68c83ee45e88d04d89854a87999986efc4cb34c69",
       "size": 83444
@@ -2572,25 +2572,25 @@
     {
       "ecosystem": "debian",
       "name": "krb5",
-      "version": "1.21.3-5+deb13u1",
-      "url": "https://deb.debian.org/debian-security/pool/updates/main/k/krb5/krb5_1.21.3-5+deb13u1.debian.tar.xz",
-      "path": "debian/krb5_1.21.3-5+deb13u1.debian.tar.xz",
-      "sha256": "02b873b239fbe7ddf016dfe44deba4130673f4606c18c93da0622e2bc8500fb4",
-      "size": 105252
+      "version": "1.21.3-5+deb13u2",
+      "url": "https://deb.debian.org/debian-security/pool/updates/main/k/krb5/krb5_1.21.3-5+deb13u2.debian.tar.xz",
+      "path": "debian/krb5_1.21.3-5+deb13u2.debian.tar.xz",
+      "sha256": "68e3ce5ebfffb8c47a7378b09b36b279791b1994b9df3d9a016d5e105f42a02b",
+      "size": 123616
     },
     {
       "ecosystem": "debian",
       "name": "krb5",
-      "version": "1.21.3-5+deb13u1",
-      "url": "https://deb.debian.org/debian-security/pool/updates/main/k/krb5/krb5_1.21.3-5+deb13u1.dsc",
-      "path": "debian/krb5_1.21.3-5+deb13u1.dsc",
-      "sha256": "d17d2840bc97fea2c2375245569ca67838a2b557ee083c6cbe42b129a317212c",
-      "size": 4189
+      "version": "1.21.3-5+deb13u2",
+      "url": "https://deb.debian.org/debian-security/pool/updates/main/k/krb5/krb5_1.21.3-5+deb13u2.dsc",
+      "path": "debian/krb5_1.21.3-5+deb13u2.dsc",
+      "sha256": "72f1fd2681f4688b64a762599480fbd7612d0f5f2cb9f4ce1b21a9eaeee4791d",
+      "size": 3429
     },
     {
       "ecosystem": "debian",
       "name": "krb5",
-      "version": "1.21.3-5+deb13u1",
+      "version": "1.21.3-5+deb13u2",
       "url": "https://deb.debian.org/debian-security/pool/updates/main/k/krb5/krb5_1.21.3.orig.tar.gz",
       "path": "debian/krb5_1.21.3.orig.tar.gz",
       "sha256": "b7a4cd5ead67fb08b980b21abd150ff7217e85ea320c9ed0c6dadd304840ad35",
@@ -2599,7 +2599,7 @@
     {
       "ecosystem": "debian",
       "name": "krb5",
-      "version": "1.21.3-5+deb13u1",
+      "version": "1.21.3-5+deb13u2",
       "url": "https://deb.debian.org/debian-security/pool/updates/main/k/krb5/krb5_1.21.3.orig.tar.gz.asc",
       "path": "debian/krb5_1.21.3.orig.tar.gz.asc",
       "sha256": "85047c935fe949ef2e275885451b168557b923dd13a5aab0ef8fe6acd27b94d7",
@@ -3400,26 +3400,26 @@
     {
       "ecosystem": "debian",
       "name": "nghttp2",
-      "version": "1.64.0-1.1+deb13u1",
-      "url": "https://deb.debian.org/debian-security/pool/updates/main/n/nghttp2/nghttp2_1.64.0-1.1+deb13u1.debian.tar.xz",
-      "path": "debian/nghttp2_1.64.0-1.1+deb13u1.debian.tar.xz",
-      "sha256": "e16478701c5c007aa8761dc30c01090b2217199558bd1017b1d237db463d758c",
-      "size": 42120
+      "version": "1.64.0-1.1+deb13u2",
+      "url": "https://deb.debian.org/debian/pool/main/n/nghttp2/nghttp2_1.64.0-1.1+deb13u2.debian.tar.xz",
+      "path": "debian/nghttp2_1.64.0-1.1+deb13u2.debian.tar.xz",
+      "sha256": "9dacf0e0eb1870bc6bf30b03733639ef6729f402bed9482e6ac5cabb52ce2f5f",
+      "size": 44444
     },
     {
       "ecosystem": "debian",
       "name": "nghttp2",
-      "version": "1.64.0-1.1+deb13u1",
-      "url": "https://deb.debian.org/debian-security/pool/updates/main/n/nghttp2/nghttp2_1.64.0-1.1+deb13u1.dsc",
-      "path": "debian/nghttp2_1.64.0-1.1+deb13u1.dsc",
-      "sha256": "11f4603a9f417bc3d195be36cb462bb9df0657f52b72dd9276453a31bc0227c7",
-      "size": 2201
+      "version": "1.64.0-1.1+deb13u2",
+      "url": "https://deb.debian.org/debian/pool/main/n/nghttp2/nghttp2_1.64.0-1.1+deb13u2.dsc",
+      "path": "debian/nghttp2_1.64.0-1.1+deb13u2.dsc",
+      "sha256": "a290ecb88f9a58a8d701e54af0694bb4f5f09268683a32e264c4c770f30e1c9f",
+      "size": 2546
     },
     {
       "ecosystem": "debian",
       "name": "nghttp2",
-      "version": "1.64.0-1.1+deb13u1",
-      "url": "https://deb.debian.org/debian-security/pool/updates/main/n/nghttp2/nghttp2_1.64.0.orig.tar.gz",
+      "version": "1.64.0-1.1+deb13u2",
+      "url": "https://deb.debian.org/debian/pool/main/n/nghttp2/nghttp2_1.64.0.orig.tar.gz",
       "path": "debian/nghttp2_1.64.0.orig.tar.gz",
       "sha256": "b452dc69a1fcbc9375389b8b154175d8b7b125cdd713fc426774c2b79a1ebd77",
       "size": 1069782
@@ -3581,7 +3581,7 @@
       "ecosystem": "debian",
       "name": "openssl",
       "version": "3.5.7-1~deb13u3",
-      "url": "https://deb.debian.org/debian-security/pool/updates/main/o/openssl/openssl_3.5.7.orig.tar.gz",
+      "url": "https://deb.debian.org/debian/pool/main/o/openssl/openssl_3.5.7.orig.tar.gz",
       "path": "debian/openssl_3.5.7.orig.tar.gz",
       "sha256": "a8c0d28a529ca480f9f36cf5792e2cd21984552a3c8e4aa11a24aa31aeac98e8",
       "size": 53153930
@@ -3995,7 +3995,7 @@
       "ecosystem": "debian",
       "name": "tzdata",
       "version": "2026e-0+deb13u1",
-      "url": "https://deb.debian.org/debian/pool/main/t/tzdata/tzdata_2026e-0+deb13u1.debian.tar.xz",
+      "url": "https://snapshot.debian.org/file/a2c0b1ac45b63360b576b49ec8313ad1d7161283",
       "path": "debian/tzdata_2026e-0+deb13u1.debian.tar.xz",
       "sha256": "5d14cd956e43a40b887413c6fe2de79036179648ef7f35aa7498b3bb1008e4bb",
       "size": 128776
@@ -4004,7 +4004,7 @@
       "ecosystem": "debian",
       "name": "tzdata",
       "version": "2026e-0+deb13u1",
-      "url": "https://deb.debian.org/debian/pool/main/t/tzdata/tzdata_2026e-0+deb13u1.dsc",
+      "url": "https://snapshot.debian.org/file/5ba8e7facbcf78ad0800c77b4231bd51dd033f66",
       "path": "debian/tzdata_2026e-0+deb13u1.dsc",
       "sha256": "d30d2263399c388a0903ee15114a80ee4583464faaa8fc08f753739ca5841cd6"
     },
@@ -4012,7 +4012,7 @@
       "ecosystem": "debian",
       "name": "tzdata",
       "version": "2026e-0+deb13u1",
-      "url": "https://deb.debian.org/debian/pool/main/t/tzdata/tzdata_2026e.orig.tar.gz",
+      "url": "https://snapshot.debian.org/file/119a62cdde6126115c42c733be1db12d0ee8d11e",
       "path": "debian/tzdata_2026e.orig.tar.gz",
       "sha256": "b26882805f26aac59d5b222978e6580484b834ccdc98be89df2f05a6dc53a652",
       "size": 481989
@@ -4021,7 +4021,7 @@
       "ecosystem": "debian",
       "name": "tzdata",
       "version": "2026e-0+deb13u1",
-      "url": "https://deb.debian.org/debian/pool/main/t/tzdata/tzdata_2026e.orig.tar.gz.asc",
+      "url": "https://snapshot.debian.org/file/77d5204f862de12e83acf3a891274f8ebfa185cf",
       "path": "debian/tzdata_2026e.orig.tar.gz.asc",
       "sha256": "91b37052145786c4a238115bc69f5edb947d9cdd19164910c40c249be27a7eda",
       "size": 833
