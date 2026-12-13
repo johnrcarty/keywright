@@ -4,10 +4,9 @@ Give AI agents temporary access to infrastructure without handing them your cred
 Keywright is a self-hosted broker for SSH hosts and MCP tools, with human approval,
 scoped access, revocation and an audit trail.
 
-**[v0.0.2 is available](https://github.com/johnrcarty/keywright/releases/tag/v0.0.2).**
-This experimental release expands integrations, GitHub repository and issue imports,
-native task boards, and knowledge graph functionality. DoorDash is Beta and waitlist-only.
-See the [release notes](docs/releases/0.0.2.md).
+**[Keywright 0.0.3](docs/releases/0.0.3.md)** adds project email, live approval cards
+in Hermes Desktop and updated Approvals, Access, Knowledge and Work views.
+DoorDash remains Beta and waitlist-only.
 
 Prebuilt images support Linux x86-64 and ARM64. Python packages and verified source and
 license materials are available. Keywright is Apache-2.0.
@@ -18,7 +17,7 @@ You need Docker Engine with the Compose plugin. No Git checkout, Python installa
 or local image build is needed.
 
 1. Download `keywright-install.tar.gz` and `SHA256SUMS` from the
-   [v0.0.2 release](https://github.com/johnrcarty/keywright/releases/tag/v0.0.2)
+   [v0.0.3 release](https://github.com/johnrcarty/keywright/releases/tag/v0.0.3)
    into a dedicated installation directory. The bundle pins the exact multi-platform image digest.
 2. Verify the archive, extract it, verify its files, and start the broker:
    ```bash
@@ -29,7 +28,7 @@ or local image build is needed.
    ```
 
 The source copy at `deploy/compose.yaml` also works on its own; it follows
-`ghcr.io/johnrcarty/keywright:0.0.2-preview` unless `KEYWRIGHT_IMAGE` selects another tag
+`ghcr.io/johnrcarty/keywright:0.0.3-preview` unless `KEYWRIGHT_IMAGE` selects another tag
 or digest. Use the release bundle for the pinned stable installation.
 Public image downloads do not require a registry login.
 
@@ -59,13 +58,14 @@ needs no cloud account, model provider, identity provider or external database.
 With Python 3.12 or newer and pipx:
 
 ```bash
-pipx install keywright==0.0.2
+pipx install keywright==0.0.3
 kw login http://localhost:8700 --paste
 kw setup check
 ```
 
 Paste the agent token at the prompt. Run setup as the user who runs the agent.
-Optional integration commands are `kw setup claude-code` and `kw setup codex`.
+Optional integrations: `kw setup claude-code`, `kw setup codex` and
+[`kw setup hermes`](client/README.md#hermes-agent).
 See the [client guide](client/README.md) for installing a separate Python runtime.
 
 ## Develop from source
@@ -91,7 +91,8 @@ In a separate shell, run the client as the user who operates the agent:
 .venv/bin/kw setup check
 ```
 
-Optional agent setup: `.venv/bin/kw setup claude-code` or `.venv/bin/kw setup codex`.
+Optional agent setup: `.venv/bin/kw setup claude-code`, `.venv/bin/kw setup codex`
+or `.venv/bin/kw setup hermes`.
 See the [client guide](client/README.md) for details.
 
 ```bash
@@ -120,6 +121,8 @@ Never point test configuration at a production database.
   LLM gateways, OIDC, inventory, shared knowledge and result inspection.
 - [Deployment guide](deploy/README.md): base stack, optional LLM/knowledge services and
   a disposable VM acceptance checklist.
+- [Project email](docs/PROJECT_EMAIL.md): create project mailboxes and read them through `kw`
+  without distributing provider or mailbox credentials.
 - [Mail router](router/README.md): optional agent that routes mail through brokered tools.
 - [Release checklist](docs/RELEASE_PLAN.md): release evidence and publication record.
 - [Security reporting](SECURITY.md), [support scope](SUPPORT.md), and [contributing](CONTRIBUTING.md).

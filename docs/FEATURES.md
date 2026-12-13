@@ -213,24 +213,37 @@ owns source Markdown, revisions, provenance, publication and access control; ret
 are replaceable. The existing broker database stays on SQLite by default. PostgreSQL/pgvector
 is an optional, separate search index, not a migration of broker state or LiteLLM's database.
 
-1. Create a collection, such as `KeywrightKnowledge`. It starts **locked**: no agent access
-   until you configure explicit rules under **Manage agent access**.
-2. Publish Markdown, or import a committed `.md` file from a local Git checkout configured
-   with `KW_KNOWLEDGE_GIT_ROOT`. Imports record the exact commit and do not read uncommitted
-   files or follow symlinks. Reimport from the document page after changing the source repository.
-3. Grant selected agents the collection's `read-only` bundle. Grant `contribute` separately
-   if they may propose memory. Existing deny rules, grants, revocation and audit apply.
-   For shared guidance, open **Access for every agent**, keep **Agent → Every agent**, and
-   allow the read-only tools. This covers existing and future enrolled agents with ordinary
-   global rules. Allow `knowledge_propose` separately when everyone may submit reviewable notes.
-   No existing collection is automatically shared, and proposals remain private to admin review
-   until published. Agent-specific deny rules still win. See [CLI feedback](CLI_FEEDBACK.md).
-4. Pending agent proposals appear live under **Dashboard → Pending requests**, alongside
-   access approvals, and count toward the pending total. **Review & approve** opens the
-   proposal directly and returns to the dashboard after approval or rejection. Proposals
-   also remain available in Knowledge. The UI shows the current-to-proposed Markdown diff,
-   attribution, rationale and claimed source. Approval publishes; rejection never indexes the
-   proposal. Stale proposals must be submitted again against the current revision.
+1. Create a collection, such as `ProjectKnowledge`. It starts **locked**. Knowledge opens the
+   only collection automatically and remembers a valid last collection. **Collections** returns
+   to the collection browser, which includes recent documents.
+2. Use the collection's **Documents**, **Review**, **Sharing**, and **Settings** views. Documents
+   provides scoped search, **New document**, and **Import from Git**; the graph is an alternate
+   view. Retrieval diagnostics and maintenance live in Settings.
+3. **New document** requires a title and Markdown content. The path is generated from the title
+   when omitted and can be changed in Document options. Temporary notes show an explicit UTC
+   expiry; editing preserves an unchanged expiry. Preview the document, then publish it.
+   Validation errors retain the draft. If the published revision changed, compare the current
+   publication before explicitly selecting it as the new base for the retained draft.
+4. **Import from Git** is a separate workflow. Configure `KW_KNOWLEDGE_GIT_ROOT` with a local
+   server checkout, enter the committed Markdown path, and preview its content and commit before
+   publishing. The server rechecks the commit at publication; a changed commit requires another
+   review. Uncommitted files and symlinks are not imported. Reimport is available in a document's
+   Source and revision details.
+5. Document pages render Markdown for reading, including tables and links to published documents
+   in the same collection. Raw HTML is escaped, unsafe link schemes are rejected, and images do
+   not load external content. **Edit** opens the editor; raw source, hashes, revision identifiers,
+   and download remain available under Source and revision details.
+6. **Sharing** controls **Read documents** and **Propose changes** for one agent or every current
+   and future agent. These use the existing read-only and contribute tool sets. The standing-access
+   table includes agent exceptions; block rules still win, and conditional rules can depend on the
+   operation. Use default removes only the matching simple rules and does not override broader
+   rules. Temporary approvals and advanced rules remain available through Access details.
+   Proposals are private to admin review until published; sharing never publishes them automatically.
+7. Pending agent proposals appear in the collection's **Review** queue and on Home. **Review
+   proposal** opens readable proposed content, changes, and source details. **Publish** approves
+   the content and **Reject proposal** leaves it unpublished. Stale proposals still require a fresh
+   proposal against the current revision. Text search updates on publication; semantic indexing,
+   when configured, is managed from collection Settings.
 
 The MCP tools are exported using Keywright's existing naming convention:
 

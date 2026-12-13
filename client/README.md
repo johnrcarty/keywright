@@ -1,17 +1,17 @@
 # keywright
 
-Version **0.0.2** is [published](https://github.com/johnrcarty/keywright/releases/tag/v0.0.2).
+[Keywright 0.0.3 release notes](https://github.com/johnrcarty/keywright/blob/v0.0.3/docs/releases/0.0.3.md).
 
 The client half of [Keywright](https://github.com/johnrcarty/keywright), a just-in-time credential broker for AI agents.
 
 - `kw run|put|get|capture|request|status|tool` reach brokered SSH hosts and MCP tools from any shell.
 - `kw hazards --hook` is the destructive-command tripwire, usable as a Claude Code PreToolUse hook.
-- `kw setup claude-code|codex|check` configures the agent machine.
+- `kw setup claude-code|codex|hermes|check` configures the agent machine.
 
-Install the published v0.0.2 client with Python 3.12 or newer and pipx:
+Install the 0.0.3 client with Python 3.12 or newer and pipx:
 
 ```bash
-pipx install keywright==0.0.2
+pipx install keywright==0.0.3
 kw login https://keywright.example.org/mcp --paste
 kw setup claude-code
 kw setup check
@@ -22,7 +22,7 @@ an older system Python, [uv](https://docs.astral.sh/uv/guides/tools/) can instal
 separate runtime for the client:
 
 ```bash
-uv tool install --python 3.13 keywright==0.0.2
+uv tool install --python 3.13 keywright==0.0.3
 ```
 
 Run agent setup as the user who runs the agents. `kw setup check` validates the
@@ -30,6 +30,93 @@ integrations present on that machine; a Codex-only installation does not require
 Claude Code hooks.
 
 For development, run `pipx install ./client` from the repository root instead.
+
+## Hermes Agent
+
+Use Keywright 0.0.3 or newer and a Hermes version with `register_session_env`.
+Run setup as the user running Hermes. `HERMES_HOME` selects the exact profile directory;
+otherwise setup follows `~/.hermes/active_profile`, falling back to `~/.hermes`.
+Use the same profile for the Hermes commands. No broker login is needed to install.
+
+```bash
+kw setup hermes --dry-run
+kw setup hermes
+hermes plugins enable keywright
+hermes plugins config keywright
+hermes plugins show keywright
+```
+
+For **Review in Keywright**, set **Keywright broker URL** to the trusted HTTPS origin used by
+`kw`, e.g. `https://broker.example.org`. An optional `/mcp` suffix is accepted. Do not include
+credentials, a signed link, or a request path. HTTP is limited to `localhost`, `127.0.0.1` and
+`[::1]` for local testing. Leave it empty to show cards without links. The plugin never uses
+an event-supplied destination or guesses a URL from the request ID.
+
+Enable **Keywright** in Desktop → **Capabilities → Plugins** as well. Restart the gateway
+serving that profile or relaunch the CLI. In a fresh chat, run `kw session`
+through the local terminal. Expect `hermes:… (KW_SESSION)`. The same Hermes session in the same
+profile gets the same ID. A new session ID (including a subagent or a change after compression)
+gets a fresh grant scope. The plugin does not affect remote terminal backends or direct MCP calls.
+
+Setup installs the Python plugin, Desktop contribution and `keywright:keywright` skill together
+under `plugins/keywright/`.
+It does not enable code, change Hermes permissions, copy credentials, or register model tools.
+Rerun after upgrading the client; changed files are backed up. `kw setup check` verifies installed
+files, not whether the gateway has loaded them. To remove just this integration, turn it off in Desktop, run
+`hermes plugins disable keywright`, then run `kw setup hermes --uninstall` and restart Hermes.
+Modified plugin files are not removed automatically.
+
+### Live approval cards
+
+With a local POSIX terminal, a session-owning gateway supporting `plugin-rpc-v1` and a Desktop
+with composer and focused-owner APIs, a pending request appears above the originating chat input.
+The card shows the operation type, resource when available, request ID and time to expiry. On
+older brokers without `expires_at`, **CLI wait** counts down the local wait instead. Ending that
+wait does not expire a request. A card without a matching configured broker shows a fingerprint
+instead of a link. Focus the chat on its owning gateway/profile to load its cards; the plugin
+doesn't query another profile if the owner is ambiguous or the active connection changes.
+
+**Review in Keywright** opens the authenticated `/ui/requests/<id>` page in your browser. Check
+the full operation, reason and scope there before deciding. Dismissing the card does not deny
+or cancel the request. You can still decide from your phone. The **original `kw` process**
+observes the decision, reports it and, for an approved execution, continues without a second
+chat turn. Never launch a second copy while it waits. Keep it running for the approval wait
+(default 900 seconds) plus execution; use a tracked background command when needed.
+
+The plugin keeps bounded, in-memory state only. Reconnecting to the same running plugin can
+restore a pending card; restarting it clears the cards. Observed outcomes show for 30 seconds.
+After `--no-wait` or a timeout, `kw status <request_id>` in the same chat can update the card;
+it never executes the operation. If no card appears, use the normal broker UI or notification.
+
+### Local events
+
+On POSIX each notification is one nonblocking Unix datagram to `KW_EVENT_SOCKET`. Version 1
+contains `v`, `session`, `event`, `request_id` and `broker` (SHA-256 of the MCP URL). With
+`KW_EVENT_VERSION=2`, only `approval.requested` adds a `card` containing `kind`, `resource`,
+`expires` and `wait_until`. Neither version includes commands, arguments, reasons, credentials,
+decision links or results. The public session event (e.g. `plugin.keywright.approval.requested`)
+still has only `v` (1), `request_id` and `broker`. Desktop uses it to refresh the read-only
+`plugin.keywright.cards` snapshot for the gateway-authorized session. No transcript directive,
+approval RPC or additional broker connection is involved.
+
+- `approval.requested` means the broker returned a pending request, including `--no-wait`.
+- `approval.approved`, `approval.denied` and `approval.expired` report observed decisions, including
+  `kw status`. A local wait timeout is not expiry. No background polling continues after `kw` exits.
+
+`operation.*` events describe the execution call **after** approval. `kw request` and `kw status`
+never execute the operation.
+
+- `operation.completed` means the broker returned a normal result, not necessarily remote exit zero.
+- `operation.unknown` covers a lost connection during execution, an explicit `outcome_unknown`
+  checkout, or the exact withholding notice without inspection metadata. Check the operation's
+  status; do not retry or replay the cart.
+- `operation.withheld` means the tool ran but broker inspection blocked delivery of its result.
+  Do not retry. Ask an administrator to review the audit log.
+- `operation.failed` reports other error responses. It does not guarantee there were no side effects.
+
+Events are best-effort display hints, not authenticated decisions. They can be lost, repeated or
+forged by local processes. Do not use them to authorize or retry operations. The broker remains
+authoritative. There are no in-chat allow or deny actions.
 
 ## Codex sandbox and approvals
 
@@ -56,8 +143,7 @@ Switching from process to thread identity requires fresh session-scoped approval
 
 ## Bug reports and connector requests
 
-Available in the source checkout, ahead of the next published package. `kw issue`
-works without a configured or reachable broker. Preview a public report first:
+`kw issue` works without a configured or reachable broker. Preview a public report first:
 
 ```bash
 kw issue bug --title "Describe the failure" --body-file report.txt
@@ -96,6 +182,14 @@ Commercial use and proprietary extensions are permitted under the license's term
 Unless explicitly stated otherwise, contributions intentionally submitted for
 inclusion in Keywright are provided under Apache-2.0.
 
+### Project email
+
+With a [Project email resource](https://github.com/johnrcarty/keywright/blob/main/docs/PROJECT_EMAIL.md)
+on the broker, use `kw email create atlas -r "Receive Atlas build reports"`, then
+`kw email inbox atlas -r "Find the latest report"` and `kw email read atlas 7:42 -r "Read the report"`
+with an ID from the inbox. `kw email list` shows your addresses. Use `--resource NAME` after
+the action for a resource other than `Email`. No mail client or local mailbox credentials are needed.
+
 ### DoorDash shopping
 
 Use `kw shop DoorDash guide` for the reviewed CLI contract, then `kw shop DoorDash start`
@@ -109,9 +203,15 @@ priced approval, rechecked before submission. See [DoorDash setup and ordering](
 combines authorized tasks across them. Use `--data` for JSON filters or mutation
 fields and `--json` for machine-readable output. Read a task with `kw work get ID`;
 updates require its `expected_version`, and comments require an `idempotency_key`.
-Agents need explicit board access configured in **Work → Board access**.
+Every enabled agent can create a task on any active board without approval or a
+board grant. `kw work destinations` lists safe destination names and IDs; omit
+`board_id` and `project_id` when creating to use General. Assign `owner` to place
+the task in **Needs you** and notify the owner. Reading or editing tasks still
+requires explicit board access configured in **Work → Project/Board settings → Board access**. Creating a
+task grants no content, repository, or host access.
 
 ```sh
+kw work destinations --json
 kw work create --data '{"title":"Review the checklist","assignee":"owner"}' --json
 kw work list --data '{"status":"ready","limit":20}' --json
 kw work update tsk_EXAMPLE --data '{"expected_version":1,"notes":"Plan the checks"}' --json

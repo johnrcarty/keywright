@@ -3,6 +3,7 @@
    load and again over the websocket, so it must not touch `request` or `flash`. #}
 {% set level = hazard_level(req.detail) %}{% set flagged = hazard_blocks(level) %}
 {% set ops = operations(req.detail) %}
+{% set permitted = offered_scopes(req, scopes) %}
 <article class="tile req-tile{{ ' flagged' if flagged }}" id="req-{{ req.id }}" data-request="{{ req.id }}">
 <details class="tile-open">
 <summary>
@@ -27,24 +28,21 @@
 {% if ops %}<div class="tile-field"><div class="tile-label">Operation{{ '' if ops|length == 1 else 's' }}</div>
 {% for pats, op in ops %}{% with constraints=op %}{% include "_constraints.html" %}{% endwith %}{% endfor %}</div>{% endif %}
 <div class="tile-field small mut">session {{ (req.session_id or 'none')[:24] }} · <a href="/ui/requests/{{ req.id }}">{{ req.id }}</a></div>
-{% with next='/ui', in_detail=true %}{% include "_decide.html" %}{% endwith %}
+{% with next=next or '/ui', in_detail=true %}{% include "_decide.html" %}{% endwith %}
 </div>
 </details>
 <form method="post" action="/ui/requests/{{ req.id }}/decide" class="tile-quick">
-<input type="hidden" name="next" value="/ui">
+<input type="hidden" name="next" value="{{ next or '/ui' }}">
 {% if req.detail.checkout %}<a class="btn ok sm" href="/ui/requests/{{ req.id }}">Review priced order</a>
-<button class="btn bad sm" name="scope" value="deny">Deny</button>
-{% elif req.detail.shopping_session %}<button class="btn ok sm" name="scope" value="shopping20">Shop for 20 minutes</button>
-<button class="btn bad sm" name="scope" value="deny">Deny</button>
-{% elif flagged %}<input type="hidden" name="extent" value="exact">
-<button class="btn ok sm" name="scope" value="once">Allow once (exact)</button>
-<button class="btn bad sm" name="scope" value="deny">Deny</button>
-<span class="small mut">Destructive · open to read the flags</span>
+{% elif ops|length > 1 %}<a class="btn ok sm" href="/ui/requests/{{ req.id }}">Review {{ ops|length }} operations</a>
+{% elif req.patterns|length > 2 %}<a class="btn ok sm" href="/ui/requests/{{ req.id }}">Review {{ req.patterns|length }} permission patterns</a>
+{% elif 'shopping20' in permitted %}<button class="btn ok sm" name="scope" value="shopping20">Shop for 20 minutes</button>
+{% elif flagged %}<a class="btn ok sm" href="/ui/requests/{{ req.id }}">Review destructive operation</a>
 {% else %}
-<button class="btn ok sm" name="scope" value="once">Allow once</button>
-<button class="btn sm" name="scope" value="ttl">1 hour</button>
-<button class="btn bad sm" name="scope" value="deny">Deny</button>
-<span class="small mut">Open for other durations, broader scope, or a deny reason</span>
+{% if 'once' in permitted %}<button class="btn ok sm" name="scope" value="once">Allow once</button>{% endif %}
+{% if 'ttl15' in permitted %}<button class="btn sm" name="scope" value="ttl15">15 minutes</button>{% endif %}
 {% endif %}
+<button class="btn bad sm" name="scope" value="deny">Deny</button>
+{% if ops|length <= 1 and not req.detail.checkout and not flagged %}<span class="small mut">{{ 'Exact operation' if binds_exactly(req.detail) else 'Listed permission patterns' }} · open for more choices</span>{% endif %}
 </form>
 </article>

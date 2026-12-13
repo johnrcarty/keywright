@@ -1,8 +1,9 @@
 """Admin UI/API adapters for the shared work domain."""
+from typing import Annotated
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy import select, update
@@ -14,7 +15,8 @@ from . import auth
 from .admin import redirect, render
 from .security import require_same_origin
 
-router = APIRouter(dependencies=[Depends(require_same_origin), Depends(auth.require_admin)])
+router = APIRouter()
+owner_router = APIRouter(dependencies=[Depends(require_same_origin), Depends(auth.require_admin)])
 
 
 def error(exc):
@@ -39,16 +41,17 @@ def task_form(form, creating=False):
     if "before_id" in form:
         fields["before_id"] = str(form["before_id"]) or None
     if creating:
-        fields["board_id"] = str(form.get("board_id", "")) or None
+        if "board_id" in form:
+            fields["board_id"] = str(form["board_id"])
         return tasks.TaskCreate(**fields)
     return tasks.TaskPatch(**fields)
 
 
-@router.get("/ui/work")
+@owner_router.get("/ui/work")
 async def home(request: Request):
     raw = dict(request.query_params)
     view = raw.pop("view", "all")
-    mode = raw.pop("mode", "board")
+    mode = raw.pop("mode", None)
     raw.pop("needs_you", None)
     board_offset = int(raw.pop("board_offset", "0")) if raw.get("board_offset", "0").isdigit() else 0
     try:
@@ -68,14 +71,19 @@ async def home(request: Request):
     query = dict(request.query_params)
     def page_url(offset):
         return "/ui/work?" + urlencode({**query, "offset": offset})
+    default_mode = "board" if selected and view != "needs_you" else "list"
+    secondary_filter_count = sum((bool(filters.assignee), bool(filters.status), filters.priority is not None,
+                                  bool(filters.source), bool(filters.repository_id), filters.include_done,
+                                  filters.include_archived))
     return render(request, "work.html", result=result, boards=boards, selected=selected, agents=agents,
                   grants={g.agent_id: g for g in grants}, repositories=repositories, owner=owner, unread=unread, filters=filters,
                   statuses=tasks.STATUSES, priorities=tasks.PRIORITIES, view=view,
-                  mode="list" if mode == "list" else "board", page_url=page_url, board_offset=board_offset,
+                  mode=mode if mode in ("list", "board") else default_mode,
+                  secondary_filter_count=secondary_filter_count, page_url=page_url, board_offset=board_offset,
                   selected_project=next((b for b in boards["boards"] if selected and b["id"] == selected.id), None))
 
 
-@router.get("/ui/work/tasks/{task_id}")
+@owner_router.get("/ui/work/tasks/{task_id}")
 async def detail(request: Request, task_id: str, offset: int = 0):
     try:
         if not 0 <= offset <= 1000000:
@@ -98,7 +106,7 @@ async def detail(request: Request, task_id: str, offset: int = 0):
                   comment_key=str(uuid4()))
 
 
-@router.post("/ui/work/projects")
+@owner_router.post("/ui/work/projects")
 async def create_project(request: Request):
     try:
         form = await request.form()
@@ -109,7 +117,7 @@ async def create_project(request: Request):
         return error(exc)
 
 
-@router.post("/ui/work/projects/{project_id}/archive")
+@owner_router.post("/ui/work/projects/{project_id}/archive")
 async def archive_project(request: Request, project_id: str):
     try:
         form = await request.form()
@@ -120,7 +128,7 @@ async def archive_project(request: Request, project_id: str):
         return error(exc)
 
 
-@router.post("/ui/work/boards/{board_id}/access")
+@owner_router.post("/ui/work/boards/{board_id}/access")
 async def access(request: Request, board_id: str):
     try:
         form = await request.form()
@@ -132,7 +140,7 @@ async def access(request: Request, board_id: str):
         return error(exc)
 
 
-@router.post("/ui/work/owner")
+@owner_router.post("/ui/work/owner")
 async def owner(request: Request):
     form = await request.form()
     name = str(form.get("name", "")).strip()
@@ -144,7 +152,7 @@ async def owner(request: Request):
     return redirect("/ui/work", "Owner display name saved.")
 
 
-@router.post("/ui/work/tasks")
+@owner_router.post("/ui/work/tasks")
 async def create_task(request: Request):
     try:
         data = task_form(await request.form(), creating=True)
@@ -155,7 +163,7 @@ async def create_task(request: Request):
         return error(exc)
 
 
-@router.post("/ui/work/tasks/{task_id}")
+@owner_router.post("/ui/work/tasks/{task_id}")
 async def update_task(request: Request, task_id: str):
     try:
         form = await request.form()
@@ -169,7 +177,7 @@ async def update_task(request: Request, task_id: str):
         return error(exc)
 
 
-@router.post("/ui/work/tasks/{task_id}/move")
+@owner_router.post("/ui/work/tasks/{task_id}/move")
 async def move_task(request: Request, task_id: str):
     try:
         form = await request.form()
@@ -182,7 +190,7 @@ async def move_task(request: Request, task_id: str):
         return error(exc)
 
 
-@router.post("/ui/work/tasks/{task_id}/comments")
+@owner_router.post("/ui/work/tasks/{task_id}/comments")
 async def comment(request: Request, task_id: str):
     try:
         form = await request.form()
@@ -193,7 +201,7 @@ async def comment(request: Request, task_id: str):
         return error(exc)
 
 
-@router.post("/ui/work/notifications/{event_id}/read")
+@owner_router.post("/ui/work/notifications/{event_id}/read")
 async def read_notification(event_id: str):
     async with session() as db:
         await db.execute(update(TaskNotification).where(TaskNotification.id == event_id,
@@ -202,7 +210,7 @@ async def read_notification(event_id: str):
     return redirect("/ui/work?view=needs_you")
 
 
-@router.get("/api/work/tasks")
+@owner_router.get("/api/work/tasks")
 async def api_list(request: Request):
     try:
         filters = tasks.TaskFilter(**dict(request.query_params))
@@ -212,7 +220,7 @@ async def api_list(request: Request):
         return error(exc)
 
 
-@router.get("/api/work/tasks/{task_id}")
+@owner_router.get("/api/work/tasks/{task_id}")
 async def api_get(task_id: str):
     try:
         async with session() as db:
@@ -221,19 +229,41 @@ async def api_get(task_id: str):
         return error(exc)
 
 
+async def task_creation_identity(request: Request):
+    # A supplied bearer token always selects agent identity. Invalid tokens must never
+    # fall back to a browser cookie and acquire the owner's privileges.
+    if "authorization" in request.headers:
+        from ..mcp_server import resolve_agent
+
+        async with session() as db:
+            agent = await resolve_agent(db, request.headers)
+        if agent is None:
+            raise HTTPException(401, "An enabled agent bearer token is required.",
+                                headers={"WWW-Authenticate": "Bearer"})
+        return agent
+    await require_same_origin(request)
+    await auth.require_admin(request)
+    return None
+
+
 @router.post("/api/work/tasks")
-async def api_create(data: tasks.TaskCreate):
+async def api_create(data: tasks.TaskCreate, agent: Annotated[Agent | None, Depends(task_creation_identity)]):
     try:
         async with session() as db:
-            return await tasks.create_task(db, data)
+            return await tasks.create_task(db, data, agent)
     except tasks.TaskError as exc:
         return error(exc)
 
 
-@router.patch("/api/work/tasks/{task_id}")
+@owner_router.patch("/api/work/tasks/{task_id}")
 async def api_update(task_id: str, data: tasks.TaskPatch):
     try:
         async with session() as db:
             return await tasks.update_task(db, task_id, data)
     except tasks.TaskError as exc:
         return error(exc)
+
+
+# Only POST creation accepts agent bearer authentication. Every other Work UI/API
+# route retains owner authentication and the existing browser-origin boundary.
+router.include_router(owner_router)

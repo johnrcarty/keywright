@@ -1,46 +1,56 @@
-{# Scope is independent of lifetime. Broadening requires an authenticated admin decision. #}
+{# Scope and lifetime remain independent; every choice comes from the backend's capability list. #}
+{% set permitted = offered_scopes(req, scopes) %}
+{% set op_count = operations(req.detail)|length %}
+{% set flagged = hazard_blocks(hazard_level(req.detail)) %}
 <form method="post" action="/ui/requests/{{ req.id }}/decide" class="decision-actions">
 <input type="hidden" name="next" value="{{ next or '/ui' }}">
 {% if not in_detail %}{% include "_hazards.html" %}{% endif %}
 {% if req.detail.shopping_session or req.detail.checkout %}
 <input type="hidden" name="extent" value="exact">
-{% if req.detail.shopping_session %}<button class="btn ok" name="scope" value="shopping20">Shop for 20 minutes</button>
-{% else %}<button class="btn ok" name="scope" value="once">Place this order once</button>{% endif %}
+{% if 'shopping20' in permitted %}<button class="btn ok" name="scope" value="shopping20">Shop for 20 minutes</button>{% endif %}
+{% if 'once' in permitted %}<button class="btn ok" name="scope" value="once">Place this order once</button>{% endif %}
 <button class="btn bad" name="scope" value="deny">Deny</button>
-<p class="help">{{ 'Browsing and cart changes for this agent session; purchases need their own approval.' if req.detail.shopping_session else 'Approval expires within five minutes. Changed quotes require another review.' }}</p>
-</form>
-{% elif hazard_blocks(hazard_level(req.detail)) %}
+<p class="decision-scope help">{{ 'Browsing and cart changes for this agent session; purchases need their own approval.' if req.detail.shopping_session else 'Approval expires within five minutes. Changed quotes require another review.' }}</p>
+{% elif flagged %}
 <input type="hidden" name="extent" value="exact">
-<button class="btn ok" name="scope" value="once">Allow once (exact operation)</button>
-<div class="decision-deny"><input type="text" name="deny_reason" placeholder="Deny reason (optional)" aria-label="Deny reason (optional)">
-<button class="btn bad" name="scope" value="deny">Deny</button></div>
-<div class="decision-scope row"><button class="btn" name="scope" value="deny_always" onclick="return confirm('Create a standing deny rule for this exact operation?')">Always deny</button><span class="help">Flagged destructive: no timed, session or standing allow is offered.</span></div>
-</form>
+{% if 'once' in permitted %}<button class="btn ok" name="scope" value="once">{{ 'Approve ' ~ op_count ~ ' operations once' if op_count > 1 else 'Allow once (exact operation)' }}</button>{% endif %}
+<button class="btn bad" name="scope" value="deny">Deny</button>
+<div class="decision-scope help">Exact operation{{ 's' if op_count > 1 else '' }} only · destructive request</div>
 {% else %}
 <div class="decision-scope">
-<label for="extent-{{ req.id }}">What to authorize</label>
 {% if binds_exactly(req.detail) %}
+<label for="extent-{{ req.id }}">Scope</label>
 <select id="extent-{{ req.id }}" name="extent">
-<option value="exact">Exact operation shown above</option>
-<option value="patterns">Listed permission patterns, including other matching arguments</option>
+{% if path_scoped(req.detail) %}
+<option value="exact">Exact file contents (match the SHA-256 digest)</option>
+<option value="patterns">Any contents at this path</option>
+{% else %}
+<option value="exact">Exact operation{{ 's' if op_count > 1 else '' }} shown above</option>
+<option value="patterns">Listed patterns · any matching arguments</option>
+{% endif %}
 </select>
-<div class="help">Exact keeps the same command, file contents or tool arguments for every duration{% if operations(req.detail)|length > 1 %}, one grant per operation shown{% endif %}. Pattern access is broader{% if req.detail.user %}; it remains bound to {{ req.detail.user }} on this target{% endif %}.</div>
 {% else %}
 <input type="hidden" name="extent" value="patterns">
-<div>Listed permission patterns, including all matching arguments.</div>
+<div class="help">Scope: listed patterns · any matching arguments</div>
 {% endif %}
-<label>How long to allow it</label>
+<label for="allow-scope-{{ req.id }}">Allow for</label>
+<select id="allow-scope-{{ req.id }}" name="allow_scope">
+{% for choice in ('once', 'ttl15', 'ttl30', 'ttl', 'session', 'always') %}{% if choice in permitted %}
+<option value="{{ choice }}">{{ scope_labels[choice] }}</option>
+{% endif %}{% endfor %}
+</select>
 </div>
-<button class="btn ok" name="scope" value="once">Allow once</button>
-<button class="btn" name="scope" value="ttl15">15 minutes</button>
-{% if path_scoped(req.detail) %}<button class="btn" name="scope" value="path15" title="Any contents at this path, for 15 minutes">This path, 15 min</button>{% endif %}
-<button class="btn" name="scope" value="ttl30">30 minutes</button>
-<button class="btn" name="scope" value="ttl">1 hour</button>
-{% if req.session_id %}<button class="btn" name="scope" value="session">This session</button>{% endif %}
-<button class="btn" name="scope" value="always" onclick="return confirm('Create a standing allow rule for the selected scope?')">Always allow</button>
-<div class="decision-scope help">{% if req.session_id %}Session access is tied to the client-supplied session ID and expires within {{ session_cap_minutes }} minutes.{% else %}No session ID was provided; use once or timed access.{% endif %} Once applies to each listed permission scope. Expiry and revocation block future calls; running operations continue.</div>
-<div class="decision-deny"><input type="text" name="deny_reason" placeholder="Deny reason (optional)" aria-label="Deny reason (optional)">
-<button class="btn bad" name="scope" value="deny">Deny</button></div>
-<div class="decision-scope row"><button class="btn" name="scope" value="deny_always" onclick="return confirm('Create a standing deny rule for the selected scope?')">Always deny</button><span class="help">Deny rejects this request and suppresses equivalent requests for 10 minutes. Always deny creates a rule.</span></div>
-</form>
+<button class="btn ok" name="scope" value="allow" onclick="return this.form.elements.allow_scope.value !== 'always' || confirm('Create a standing allow rule for the selected scope?')">{{ 'Approve ' ~ op_count ~ ' operations' if op_count > 1 else 'Approve' }}</button>
+<button class="btn bad" name="scope" value="deny">Deny</button>
 {% endif %}
+{% if not req.detail.shopping_session and not req.detail.checkout %}
+<details class="decision-scope"><summary class="small">Denial options and access limits</summary>
+<label for="deny-reason-{{ req.id }}">Deny reason (optional, shown to the agent)</label>
+<input id="deny-reason-{{ req.id }}" type="text" name="deny_reason">
+{% if 'deny_always' in permitted %}<button class="btn" name="scope" value="deny_always" onclick="return confirm('Create a standing deny rule for the selected scope?')">Always deny</button>{% endif %}
+<p class="help">Deny rejects this request and suppresses equivalent requests for 10 minutes. Always deny creates a rule.</p>
+{% if not flagged %}<p class="help">Exact keeps the same command, file contents or tool arguments for every duration. Pattern access includes other matching arguments{% if req.detail.user %}, bound to {{ req.detail.user }} on this target{% endif %}. Once applies to each listed permission scope.{% if req.session_id %} Session access uses the client-supplied ID and expires within {{ session_cap_minutes }} minutes.{% endif %}</p>{% endif %}
+<p class="help">Expiry and revocation block future calls; running operations continue.</p>
+</details>
+{% endif %}
+</form>

@@ -29,6 +29,7 @@ from . import (
     mcp_proxy,
     nudges,
     policy,
+    project_email,
     result_inspection,
     semantic,
     shopping,
@@ -316,8 +317,8 @@ async def on_list_tools(ctx, params) -> types.ListToolsResult:
             return types.ListToolsResult(tools=[])
         sid = _session_id(ctx, headers)
         tools = list(ACCESS_TOOLS)
-        if (await tasks.list_boards(db, agent, include_archived=True, limit=1))["boards"]:
-            tools += tasks_mcp.list_tools()
+        has_board_access = bool((await tasks.list_boards(db, agent, include_archived=True, limit=1))["boards"])
+        tools += tasks_mcp.list_tools(creation_only=not has_board_access)
         resources = (await db.execute(select(Resource))).scalars().all()
         if any(r.kind == "ssh" for r in resources):
             tools += [SSH_TOOL, SSH_PUT_TOOL, SSH_GET_TOOL, SSH_CAPTURE_TOOL]
@@ -575,6 +576,7 @@ async def _status_payload(db, req) -> types.CallToolResult:
         if op:
             payload["operation"] = op
     if req.status == "pending":
+        payload["expires_at"] = req.expires_at.isoformat()
         payload["notified"] = await _notified(db, req.id)
         payload["hint"] = NOTIFIED_HINTS[payload["notified"]]
     return _result(payload, is_error=req.status in ("denied", "expired"))
@@ -664,6 +666,7 @@ async def _gate(db, agent: Agent, sid: str | None, required: list[str], reason: 
         notified = await _notified(db, req.id)
         extra = {"hazards": detail["hazards"], "hazard": level} if level else {}
         return None, _error("approval_required", request_id=req.id, patterns=v.missing, notified=notified,
+                            expires_at=req.expires_at.isoformat(),
                             hint=NOTIFIED_HINTS[notified] + (" " + FLAGGED_HINT if hazards.blocks(level) else ""), **extra)
     return None, _error("denied" if req.status == "denied" else req.status, request_id=req.id,
                         reason=req.deny_reason or None)
@@ -950,13 +953,16 @@ async def _proxy_call(db, agent: Agent, sid: str | None, server: str, tool: str,
             wait_s = max(0, min(int(args.pop("_wait_seconds") or 0), MAX_WAIT))
         except (TypeError, ValueError):
             return _error("invalid_arguments", hint="_wait_seconds must be an integer number of seconds.")
-    knowledge_call = res.config.get("adapter") == "knowledge"
-    internal = res.config.get("adapter") in ("keywright", "knowledge")
+    internal = {"keywright": inventory_mcp, "knowledge": knowledge_mcp,
+                "email": project_email}.get(res.config.get("adapter"))
     if internal:
         try:
-            inventory_args = (knowledge_mcp if knowledge_call else inventory_mcp).validate(tool, args)
-        except (inventory.InventoryError, knowledge.KnowledgeError) as exc:
+            validated = internal.validate(tool, args)
+        except (inventory.InventoryError, knowledge.KnowledgeError, project_email.EmailError) as exc:
             return _error("invalid_arguments", hint=str(exc))
+        if internal is project_email:
+            # Authorize and audit the effective arguments, including schema defaults.
+            args = validated.model_dump()
     required = classify_mcp(server, tool, args, res.config.get("arg_keys"))
     detail = {"server": server, "tool": tool, "arguments": args, "resource_id": res.id}
     prefix = f"mcp/{server}/"
@@ -972,22 +978,28 @@ async def _proxy_call(db, agent: Agent, sid: str | None, server: str, tool: str,
     try:
         if internal:
             # Start local write locks after approval, never while waiting for a human.
-            # The audit below commits both the changes and their attribution in one transaction.
+            # Email must also durably reserve credentials before an external write.
             await db.commit()
             try:
-                if knowledge_call:
-                    result = await knowledge_mcp.execute(db, res.id, agent, tool, inventory_args)
-                    changes = []
+                changes = []
+                if internal is project_email:
+                    result = await project_email.execute(db, res, agent, tool, validated)
+                elif internal is knowledge_mcp:
+                    result = await knowledge_mcp.execute(db, res.id, agent, tool, validated)
                 else:
-                    result, changes = await inventory_mcp.execute(db, tool, inventory_args)
+                    result, changes = await inventory_mcp.execute(db, tool, validated)
                 out = _result(result)
                 if changes:
                     detail = {**detail, "changes": changes}
+            except project_email.EmailError as exc:
+                out = _error("email_failed", hint=str(exc))
             except (inventory.InventoryError, knowledge.KnowledgeError, IntegrityError) as exc:
                 await db.rollback()
                 await db.refresh(agent)
                 await db.refresh(res)
-                out = _error("knowledge_conflict" if knowledge_call else "inventory_conflict",
+                conflict = {project_email: "email_conflict", knowledge_mcp: "knowledge_conflict",
+                            inventory_mcp: "inventory_conflict"}
+                out = _error(conflict[internal],
                              hint=str(exc) if isinstance(exc, (inventory.InventoryError, knowledge.KnowledgeError))
                              else "A conflicting record was saved. Read the current record and retry.")
         else:
@@ -997,10 +1009,14 @@ async def _proxy_call(db, agent: Agent, sid: str | None, server: str, tool: str,
             await db.rollback()
             await db.refresh(agent)
             await db.refresh(res)
+        if internal is project_email:
+            message = "Project email failed; sensitive details suppressed."
+        elif res.config.get("result_inspection", "off") != "off":
+            message = "Upstream failure; details suppressed by result inspection."
+        else:
+            message = mcp_proxy.describe(e)
         await audit.record(db, tool="mcp_call", decision="error", agent=agent, session_id=sid, patterns=required,
-                           detail={**detail, "error": (mcp_proxy.describe(e)
-                                   if res.config.get("result_inspection", "off") == "off"
-                                   else "Upstream failure; details suppressed by result inspection."),
+                           detail={**detail, "error": message,
                                    "matched": v.matched, "request_ids": v.request_ids})
         return _error("upstream_failed", message="Upstream call failed; see the admin audit log.")
     upstream_is_error = bool(out.is_error)
@@ -1017,7 +1033,7 @@ async def _proxy_call(db, agent: Agent, sid: str | None, server: str, tool: str,
             await db.refresh(agent)
             await db.refresh(res)
         raise
-    if knowledge_call and tool == "knowledge_propose" and not upstream_is_error:
+    if internal is knowledge_mcp and tool == "knowledge_propose" and not upstream_is_error:
         # The audit commit above also commits the proposal. Never announce rolled-back knowledge.
         events.publish("knowledge.proposed", id=result["proposal_id"])
     if res.config.get("audit_handle", True):

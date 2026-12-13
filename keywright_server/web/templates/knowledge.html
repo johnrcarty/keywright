@@ -1,27 +1,67 @@
-{% extends "base.html" %}{% block title %}Knowledge · Keywright{% endblock %}{% block body %}
-<h1>Shared knowledge</h1>
-<p><a class="btn" href="/ui/knowledge/graph{% if selected %}?collection={{ selected.id }}{% endif %}">Knowledge graph</a></p>
-<p class="page-intro">Reviewed documentation, decisions and memory for your agents. Each collection has its own access rules.</p>
-<div class="card"><form method="get" class="grid" style="align-items:end"><div><label for="collection">Collection</label><select name="collection" id="collection"><option value="">Choose a collection</option>{% for c in collections %}<option value="{{ c.id }}" {{ 'selected' if selected and c.id==selected.id }}>{{ c.name }}</option>{% endfor %}</select></div><div><label for="query">Search reviewed knowledge</label><input type="text" id="query" name="q" value="{{ q }}" maxlength="1000" placeholder="Architecture, lessons, runbooks…"></div><div><button class="btn p">Open / search</button></div></form></div>
+{% extends "base.html" %}{% block title %}{{ selected.name ~ ' · ' if selected }}Knowledge · Keywright{% endblock %}{% block body %}
+{% include '_knowledge_style.html' %}
 {% if selected %}
-<h2>{{ selected.name }}</h2><p>{{ selected.description }}</p>
-<p><a class="btn" href="/ui/access?resource={{ selected.id }}&amp;agent=&amp;scope=">Access for every agent</a> <span class="mut">Default: {{ selected.default_mode }}. On Access, choose Every agent to cover current and future agents, or select one agent for individual rules.</span></p>
-<p class="help">Allow read-only tools to share reviewed guidance. Allow <code>knowledge_propose</code> separately to collect feedback for review; only admins publish. Sharing applies to this collection, not other knowledge. Deny rules still take precedence.</p>
-<div class="card"><b>Retrieval</b><p>Published Markdown is text-indexed immediately. {% if semantic %}Semantic retrieval is configured. Last semantic rebuild: {{ selected.config.get('knowledge_indexed_at', 'Not yet built') }} ({{ selected.config.get('knowledge_indexed_chunks', 0) }} chunks).{% else %}Local text search is active. Optional semantic retrieval has not been configured.{% endif %}</p>{% if semantic %}<form method="post" action="/ui/knowledge/{{ selected.id }}/reindex"><button class="btn">Rebuild semantic index</button><p class="help">Sends published content to the configured embedding provider. Run after publishing or changing the embedding model.</p></form>{% endif %}</div>
-<details class="card"><summary>Update existing search passages</summary><p>Reorganize published documents into section-aware passages. Content, revisions and review history stay unchanged. {% if semantic %}Rebuild the semantic index afterward to make the new passages available to semantic search.{% endif %}</p><form method="post" action="/ui/knowledge/{{ selected.id }}/rechunk"><button class="btn">Update search passages</button></form></details>
-{% if results %}<h2>Search results · {{ results.mode }}</h2>{% if results.warning %}<p role="status">{{ results.warning }}</p>{% endif %}{% for hit in results.results %}<article class="card"><h3><a href="/ui/knowledge/documents/{{ hit.document_id }}">{{ hit.title }}</a></h3><p class="mut">{{ hit.citation }} · {{ hit.kind }}{% if hit.section_path %} · {{ hit.section_path | join(' › ') }}{% endif %}</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ hit.text }}</pre></article>{% else %}<p>No published knowledge matched your search.</p>{% endfor %}{% endif %}
-<h2>Awaiting review</h2>{% for rev, doc in proposals %}<div class="card"><a href="/ui/knowledge/proposals/{{ rev.id }}">{{ rev.title }}</a><p>{{ doc.path }} · {{ rev.attribution }} · {{ rev.created_at.strftime('%Y-%m-%d %H:%M UTC') }}</p></div>{% else %}<p class="mut">No proposals awaiting review.</p>{% endfor %}
-<h2>Published documents</h2>{% for doc in documents.documents %}<article class="card"><h3><a href="/ui/knowledge/documents/{{ doc.document_id }}">{{ doc.title }}</a></h3><p>{{ doc.path }} · {{ doc.kind }} · {{ doc.attribution }}</p><p class="mut">Source: {{ doc.source or 'Admin-authored Markdown' }}{% if doc.source_version %} · {{ doc.source_version }}{% endif %}</p></article>{% else %}<p class="mut">No published documents yet. Add Markdown below or let an authorized agent propose memory.</p>{% endfor %}
-{% if documents.next_offset is not none %}<a class="btn" href="/ui/knowledge?collection={{ selected.id }}&offset={{ documents.next_offset }}">Next documents</a>{% endif %}
-<details class="card"><summary>Add Markdown or import from Git</summary><form method="post" action="/ui/knowledge/{{ selected.id }}/publish">
-<label for="path">Path within this collection</label><input type="text" id="path" name="path" required maxlength="240" placeholder="decisions/storage.md">
-<label for="title">Title</label><input type="text" id="title" name="title" required maxlength="200">
-<label for="kind">Knowledge type</label><select id="kind" name="kind">{% for kind in kinds %}<option>{{ kind }}</option>{% endfor %}</select>
-<label for="source">Source / provenance</label><input type="text" id="source" name="source" maxlength="2000" placeholder="Runbook, project issue, or session reference">
-<label for="retention">Operational retention (days; other types do not expire)</label><input id="retention" name="retention_days" type="number" value="30" min="1" max="365">
-<label for="body">Markdown</label><textarea id="body" name="body" rows="12" maxlength="256000"></textarea>
-<label><input type="checkbox" name="import_git" value="1"> Import this path from the configured Git checkout's latest commit</label><p class="help">Git imports use committed UTF-8 Markdown and record the exact commit. Uncommitted files are not imported.</p>
-<button class="btn p">Publish reviewed document</button></form></details>
+<p><a href="/ui/knowledge?browse=true">Collections</a> / {{ selected.name }}</p>
+<div class="knowledge-head"><div><h1>{{ selected.name }}</h1>{% if selected.description %}<p class="mut">{{ selected.description }}</p>{% endif %}</div>{% if tab == 'documents' %}<div class="knowledge-actions"><a class="btn p" href="/ui/knowledge/{{ selected.id }}/new">New document</a><a class="btn" href="/ui/knowledge/{{ selected.id }}/new?mode=import">Import from Git</a></div>{% endif %}</div>
+<nav class="knowledge-tabs" aria-label="Collection">
+{% for key, label in [('documents','Documents'), ('review','Review'), ('sharing','Sharing'), ('settings','Settings')] %}<a href="/ui/knowledge?collection={{ selected.id }}&amp;tab={{ key }}" {{ 'aria-current=page' if tab == key }}>{{ label }}{% if key == 'review' and review_count %} <span class="knowledge-badge">{{ review_count }}</span>{% endif %}</a>{% endfor %}
+</nav>
+{% if tab == 'documents' %}
+<form method="get" class="knowledge-search"><input type="hidden" name="collection" value="{{ selected.id }}"><div class="field"><label for="query">Search {{ selected.name }}</label><input type="search" id="query" name="q" value="{{ q }}" maxlength="1000" placeholder="Search documents"></div><button class="btn p">Search</button>{% if q %}<a class="btn" href="/ui/knowledge?collection={{ selected.id }}">Clear</a>{% endif %}<a class="btn" href="/ui/knowledge/graph?collection={{ selected.id }}">Graph view</a></form>
+{% if results is not none %}<h2>Search results</h2>{% if results.warning %}<p role="status">{{ results.warning }}</p>{% endif %}<ul class="knowledge-list">{% for hit in results.results %}<li><h3><a href="/ui/knowledge/documents/{{ hit.document_id }}">{{ hit.title }}</a></h3><p class="small mut">{{ kinds.get(hit.kind, hit.kind) }}{% if hit.section_path %} · {{ hit.section_path | join(' › ') }}{% endif %}</p><p style="white-space:pre-wrap">{{ hit.text }}</p></li>{% else %}<li>No documents match “{{ q }}”. <a href="/ui/knowledge?collection={{ selected.id }}">Browse all documents</a>.</li>{% endfor %}</ul>
+{% else %}<ul class="knowledge-list" aria-label="Published documents">{% for doc in documents.documents %}<li><h2><a href="/ui/knowledge/documents/{{ doc.document_id }}">{{ doc.title }}</a></h2><div class="small mut">{{ kinds.get(doc.kind, doc.kind) }} · {{ doc.attribution }}{% if doc.reviewed_at %} · Reviewed {{ doc.reviewed_at[:10] }}{% endif %}{% if doc.expires_at %} · Expires {{ doc.expires_at[:10] }}{% endif %}</div></li>{% else %}<li class="knowledge-empty"><h2>Your collection is ready</h2><p>Add your first document or review a proposal from an agent.</p><a class="btn p" href="/ui/knowledge/{{ selected.id }}/new">New document</a></li>{% endfor %}</ul>
+<nav class="knowledge-pager" aria-label="Document pages">{% if offset %}<a href="/ui/knowledge?collection={{ selected.id }}&amp;offset={{ [0, offset - 50]|max }}">Previous documents</a>{% endif %}{% if documents.next_offset is not none %}<a href="/ui/knowledge?collection={{ selected.id }}&amp;offset={{ documents.next_offset }}">Next documents</a>{% endif %}</nav>{% endif %}
+{% elif tab == 'review' %}
+<h2>Awaiting review <span class="knowledge-badge">{{ review_count }}</span></h2><ul class="knowledge-list">{% for rev, doc, agent_name in proposals %}<li><h3><a href="/ui/knowledge/proposals/{{ rev.id }}">{{ rev.title }}</a></h3><p class="small mut">{{ 'Update' if rev.base_revision else 'New document' }} · {{ agent_name or rev.attribution }} · {{ rev.created_at.strftime('%b %d, %Y') }}{% if rev.expires_at %} · Expires {{ rev.expires_at.strftime('%b %d, %Y') }}{% endif %}</p>{% if rev.rationale %}<p>{{ rev.rationale }}</p>{% endif %}<a class="btn" href="/ui/knowledge/proposals/{{ rev.id }}">Review</a></li>{% else %}<li>No proposals awaiting review.</li>{% endfor %}</ul>
+<nav class="knowledge-pager" aria-label="Review pages">{% if offset %}<a href="/ui/knowledge?collection={{ selected.id }}&amp;tab=review&amp;offset={{ [0, offset - 50]|max }}">Previous proposals</a>{% endif %}{% if offset + 50 < review_count %}<a href="/ui/knowledge?collection={{ selected.id }}&amp;tab=review&amp;offset={{ offset + 50 }}">Next proposals</a>{% endif %}</nav>
+{% elif tab == 'sharing' %}
+{% set everyone = 'Every agent (including future agents)' %}
+<form method="post" action="/ui/knowledge/{{ selected.id }}/sharing" autocomplete="off">
+<div class="knowledge-search"><div class="field"><label for="audience">Audience</label><select id="audience" name="agent">
+{% if audience is none %}<option disabled selected>Choose an audience</option>{% endif %}
+<option value="" {{ 'selected' if audience == '' }}>{{ everyone }}</option>
+{% for a in agents %}<option value="{{ a.id }}" {{ 'selected' if audience == a.id }}>{{ a.name }}</option>{% endfor %}
+</select></div><button class="btn" name="action" value="show">Show permissions</button></div>
+{% if audience is not none %}
+<p class="small mut" id="audience-notice" role="status" hidden>Click Show permissions to edit the selected audience.</p>
+<input type="hidden" name="shown_agent" value="{{ audience }}"><input type="hidden" name="sharing_snapshot" value="{{ sharing_snapshot }}">
+<div id="sharing-details"><section class="card">
+<h2>{{ 'Review your sharing changes' if sharing_conflict else 'Collection permissions' }}</h2>
+<p>Editing permissions for <strong>{{ audience_agent.name if audience_agent else everyone }}</strong>.</p>
+{% for group in sharing_groups %}<label for="sharing-{{ group.key }}">{{ group.label }}</label>
+{% if sharing_conflict %}<p id="saved-{{ group.key }}" class="small">Current saved setting: <strong>{{ {'ask':'Use default', 'allow':'Allow', 'deny':'Block', 'mixed':'Mixed settings'}[group.saved_state] }}</strong></p>{% endif %}
+<select id="sharing-{{ group.key }}" name="{{ group.key }}"{% if sharing_conflict %} aria-describedby="saved-{{ group.key }}"{% endif %}>{% if group.state == 'mixed' %}<option value="mixed" selected>Mixed — keep existing settings</option>{% endif %}{% for value, label in [('ask','Use default'), ('allow','Allow'), ('deny','Block')] %}<option value="{{ value }}" {{ 'selected' if group.state == value }}>{{ label }}</option>{% endfor %}</select>{% endfor %}
+<p class="small mut">Proposals require your review before publication. Block rules take precedence.</p>
+<button class="btn p" id="sharing-save">{{ 'Save reviewed sharing' if sharing_conflict else 'Save sharing' }}</button>{% if sharing_conflict %} <a class="btn" href="/ui/knowledge?collection={{ selected.id }}&amp;tab=sharing&amp;agent={{ audience }}">Discard draft and reload</a>{% endif %}
+</section>
+<h2>Standing access</h2><p class="small mut">Current saved rules and collection default. Temporary approvals and operation-specific exceptions are shown in <a href="/ui/access?resource={{ selected.id }}&amp;agent={{ audience }}">Access details</a>.</p><table class="knowledge-outcomes"><thead><tr><th>Agent</th><th>Read documents</th><th>Propose changes</th></tr></thead><tbody>{% for row in outcomes %}<tr><th>{{ row.agent.name }}{% if row.agent.disabled %} · Suspended{% endif %}</th>{% for outcome in row.capabilities %}<td>{{ outcome }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>
+</div>
 {% endif %}
-<details class="card" {{ 'open' if not collections }}><summary>Create a collection</summary><form method="post" action="/ui/knowledge/collections"><label for="name">Collection name</label><input type="text" id="name" name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_-]*" placeholder="KeywrightKnowledge"><label for="description">Description</label><input type="text" id="description" name="description" maxlength="2000"><p class="help">New collections start locked. After creating one, use Access for every agent to share it without enrolling agents individually. Read and proposal permissions remain separate.</p><button class="btn p">Create collection</button></form></details>
+</form>
+{% elif tab == 'settings' %}
+<section class="card"><h2>Collection</h2><p>{{ selected.name }}</p><p>{{ selected.description or 'No description' }}</p><p>Default agent access: <b>{{ {'locked':'Blocked', 'open':'Allowed', 'approval':'Approval required'}.get(selected.default_mode, selected.default_mode) }}</b></p><a href="/ui/knowledge?collection={{ selected.id }}&amp;tab=sharing">Manage sharing</a></section>
+<section class="card"><h2>Git imports</h2>{% if import_available %}<p>A committed Markdown source is configured on this server.</p><a class="btn" href="/ui/knowledge/{{ selected.id }}/new?mode=import">Import a document</a>{% else %}<p>Git imports are not configured.</p><p class="small mut">Set <code>KW_KNOWLEDGE_GIT_ROOT</code> to a local Git checkout on the server. Imports read committed Markdown from its current commit.</p>{% endif %}</section>
+<section class="card"><h2>Search</h2><p>Text search updates when you publish.</p>{% if semantic %}<p>Semantic retrieval is configured. Last rebuild: {{ selected.config.get('knowledge_indexed_at', 'Not yet built') }} · {{ selected.config.get('knowledge_indexed_chunks', 0) }} passages</p><form method="post" action="/ui/knowledge/{{ selected.id }}/reindex"><p class="small mut">Rebuilding sends published content to the configured embedding provider.</p><button class="btn">Rebuild semantic index</button></form>{% else %}<p class="mut">Semantic retrieval is not configured.</p>{% endif %}</section>
+<details class="card"><summary>Advanced maintenance</summary><h3>Search passages</h3><p>Update section-aware passages without changing content or revision history.{% if semantic %} Rebuild the semantic index afterward.{% endif %}</p><form method="post" action="/ui/knowledge/{{ selected.id }}/rechunk"><button class="btn">Update search passages</button></form><h3>Document links</h3><p>New publications update links automatically. Rebuild after restoring older documents.</p><form method="post" action="/ui/knowledge/graph/rebuild"><input type="hidden" name="collection" value="{{ selected.id }}"><button class="btn">Rebuild document links</button></form></details>
+{% endif %}
+{% else %}
+<h1>Knowledge</h1><p class="page-intro">Choose a collection to find or share guidance.</p><div class="grid">{% for c in collections %}<article class="card"><h2><a href="/ui/knowledge?collection={{ c.id }}">{{ c.name }}</a></h2><p>{{ c.description }}</p>{% if recent.get(c.id) %}<ul>{% for doc in recent[c.id] %}<li><a href="/ui/knowledge/documents/{{ doc.id }}">{{ doc.title }}</a></li>{% endfor %}</ul>{% endif %}<a class="btn" href="/ui/knowledge?collection={{ c.id }}">Open collection</a></article>{% endfor %}</div>
+<details class="card" {{ 'open' if not collections or collection_draft }}><summary>Create collection</summary><form method="post" action="/ui/knowledge/collections"><label for="name">Collection identifier</label><input type="text" id="name" name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_-]*" value="{{ collection_draft.get('name', '') }}" placeholder="ProjectKnowledge" aria-describedby="name-help"><p class="small mut" id="name-help">Letters, numbers, hyphens and underscores. Agent access is blocked by default, but existing standing allow rules can grant access immediately.</p><label for="description">Description <span class="mut">(optional)</span></label><input type="text" id="description" name="description" maxlength="2000" value="{{ collection_draft.get('description', '') }}"><button class="btn p">Create collection</button></form></details>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+{% if selected and tab == 'sharing' and audience is not none %}
+<script>
+const audience = document.getElementById('audience');
+function updateAudience() {
+  const changed = audience.value !== audience.form.elements.shown_agent.value;
+  document.getElementById('sharing-details').hidden = changed;
+  document.getElementById('sharing-save').disabled = changed;
+  document.getElementById('audience-notice').hidden = !changed;
+}
+audience.addEventListener('change', updateAudience);
+window.addEventListener('pageshow', updateAudience);
+updateAudience();
+</script>
+{% endif %}
 {% endblock %}

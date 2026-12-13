@@ -32,11 +32,11 @@
 <input type="hidden" name="integration" value="{{ preset.id if preset else '' }}">
 <input type="hidden" name="adapter" value="{{ adapter | default('') }}">
 <div class="grid">
-<div><label>Connection name</label><input type="text" name="name" value="{{ res.name if res else preset.default_name if preset else '' }}" required {% if res %}readonly{% endif %}></div>
-<div><label>Agent access</label><select name="default_mode">{% for m, label in [('approval', 'Ask for approval'), ('open', 'Allow by default'), ('locked', 'Require explicit rules')] %}<option value="{{ m }}" {{ 'selected' if res and res.default_mode == m }}>{{ label }}</option>{% endfor %}</select>
+<div><label for="resource-name-1">Connection name</label><input type="text" id="resource-name-1" name="name" value="{{ res.name if res else preset.default_name if preset else '' }}" required {% if res %}readonly{% endif %}></div>
+<div><label for="resource-default_mode-1">Agent access</label><select id="resource-default_mode-1" name="default_mode">{% for m, label in [('approval', 'Ask for approval'), ('open', 'Allow by default'), ('locked', 'Block by default')] %}<option value="{{ m }}" {{ 'selected' if res and res.default_mode == m }}>{{ label }}</option>{% endfor %}</select>
 <div class="help">Applies when no access rule or active grant covers an operation.</div></div>
 </div>
-<label>Description <span class="mut">(optional)</span></label><input type="text" name="description" value="{{ res.description if res else '' }}">
+<label for="resource-description-1">Description <span class="mut">(optional)</span></label><input type="text" id="resource-description-1" name="description" value="{{ res.description if res else '' }}">
 {% if kind == 'ssh' %}
 {% if res and res.config.get('cli_setup') %}
 <p>Uses {{ res.config.cli_setup.source_name }} as {{ res.config.user }}. <a href="/ui/cli-setup/{{ res.id }}">Manage installation and sign-in</a>.</p>
@@ -50,12 +50,12 @@ the {{ preset.title }} credential stays on that host. Commands use this resource
 Test connection checks SSH connectivity only.</p>
 {% endif %}
 <div class="grid host-fields">
-<div><label>Host</label><input type="text" name="host" value="{{ res.config.host if res else '' }}" required></div>
-<div><label>Port</label><input type="number" name="port" value="{{ res.config.port if res else 22 }}"></div>
-<div><label>User</label><input type="text" name="user" value="{{ res.config.user if res else preset.default_user if preset else 'root' }}"></div>
+<div><label for="resource-host-1">Host</label><input type="text" id="resource-host-1" name="host" value="{{ res.config.host if res else '' }}" required></div>
+<div><label for="resource-port-1">Port</label><input type="number" id="resource-port-1" name="port" value="{{ res.config.port if res else 22 }}"></div>
+<div><label for="resource-user-1">User</label><input type="text" id="resource-user-1" name="user" value="{{ res.config.user if res else preset.default_user if preset else 'root' }}"></div>
 </div>
 {% if res %}
-<label>Private key path on the Keywright host</label><input type="text" name="key_path" value="{{ res.config.key_path if res else '' }}" placeholder="{{ keys_dir }}/&lt;name&gt;">
+<label for="resource-key_path-1">Private key path on the Keywright host</label><input type="text" id="resource-key_path-1" name="key_path" value="{{ res.config.key_path if res else '' }}" placeholder="{{ keys_dir }}/&lt;name&gt;">
 <div class="help">{% if key and key.exists %}Key present{% if key.pub %}: <code>{{ key.pub }}</code>{% endif %}{% else %}No key yet. Save, then use <b>Generate key</b> below (recommended), or paste one here.{% endif %}</div>
 <details><summary class="small mut" style="cursor:pointer;margin-top:8px">Paste an existing private key instead</summary>
 <textarea name="private_key" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea></details>
@@ -67,85 +67,91 @@ Test connection checks SSH connectivity only.</p>
 {% endif %}
 {% elif kind == 'llm' %}
 {% set limits = (res.config.limits if res else {}) or {} %}{% set budget = (res.config.agent_budget if res else {}) or {} %}
-<label>LiteLLM URL <span class="mut">(reachable from this Keywright only; never published to agents)</span></label>
-<input type="url" name="url" value="{{ res.config.url if res else '' }}" placeholder="http://litellm:4000" required>
-<label>Master key <span class="mut">(mints and deletes virtual keys; stored here, shown as ***)</span></label>
-<input type="password" name="master_key" value="{{ '***' if res and res.config.master_key else '' }}" autocomplete="off" placeholder="sk-…" {% if not res %}required{% endif %}>
-<label style="margin-top:8px">Models agents may ask for <span class="mut">(comma or newline separated; <b>Test connection</b> refreshes this from the gateway)</span></label>
-<textarea name="models_text" rows="3" placeholder="claude-sonnet-5, gpt-5.6">{{ (res.config.models or []) | join(', ') if res else '' }}</textarea>
+<label for="resource-url-1">LiteLLM URL <span class="mut">(reachable from this Keywright only; never published to agents)</span></label><input type="url" id="resource-url-1" name="url" value="{{ res.config.url if res else '' }}" placeholder="http://litellm:4000" required>
+<label for="resource-master_key-1">Master key <span class="mut">(mints and deletes virtual keys; stored here, shown as ***)</span></label><input type="password" id="resource-master_key-1" name="master_key" value="{{ '***' if res and res.config.master_key else '' }}" autocomplete="off" placeholder="sk-…" {% if not res %}required{% endif %}>
+<label style="margin-top:8px" for="resource-models_text-1">Models agents may ask for <span class="mut">(comma or newline separated; <b>Test connection</b> refreshes this from the gateway)</span></label><textarea id="resource-models_text-1" name="models_text" rows="3" placeholder="claude-sonnet-5, gpt-5.6">{{ (res.config.models or []) | join(', ') if res else '' }}</textarea>
 <div class="help">Each model is a path: <code>llm/{{ res.name if res else 'litellm' }}/model/&lt;model&gt;</code> (slashes in a name become <code>_</code>). A rule on <code>llm/{{ res.name if res else 'litellm' }}/model/*</code> covers them all. Keys are minted by <b>approvals</b>; an <i>open</i> default or a standing allow rule mints nothing until the LLM proxy ships, so keep this on <i>approval</i> for now.</div>
 <h2 style="margin-top:14px">Per-lease ceiling</h2>
 <p class="small mut">Every approval becomes one LiteLLM virtual key with exactly these limits and the lease's lifetime. If the agent goes feral, this is all the money there is.</p>
 <div class="grid">
-<div><label>Max spend (USD)</label><input type="text" name="max_budget" value="{{ limits.get('max_budget', 2.0) if res else 2 }}" required inputmode="decimal"></div>
-<div><label>Requests / minute</label><input type="text" name="rpm_limit" value="{{ limits.get('rpm_limit', 30) if res else 30 }}" inputmode="numeric"></div>
-<div><label>Tokens / minute <span class="mut">(blank = none)</span></label><input type="text" name="tpm_limit" value="{{ limits.get('tpm_limit') or '' if res else '' }}" inputmode="numeric"></div>
-<div><label>Concurrent requests</label><input type="text" name="max_parallel_requests" value="{{ limits.get('max_parallel_requests', 4) if res else 4 }}" inputmode="numeric"></div>
+<div><label for="resource-max_budget-1">Max spend (USD)</label><input type="text" id="resource-max_budget-1" name="max_budget" value="{{ limits.get('max_budget', 2.0) if res else 2 }}" required inputmode="decimal"></div>
+<div><label for="resource-rpm_limit-1">Requests / minute</label><input type="text" id="resource-rpm_limit-1" name="rpm_limit" value="{{ limits.get('rpm_limit', 30) if res else 30 }}" inputmode="numeric"></div>
+<div><label for="resource-tpm_limit-1">Tokens / minute <span class="mut">(blank = none)</span></label><input type="text" id="resource-tpm_limit-1" name="tpm_limit" value="{{ limits.get('tpm_limit') or '' if res else '' }}" inputmode="numeric"></div>
+<div><label for="resource-max_parallel_requests-1">Concurrent requests</label><input type="text" id="resource-max_parallel_requests-1" name="max_parallel_requests" value="{{ limits.get('max_parallel_requests', 4) if res else 4 }}" inputmode="numeric"></div>
 </div>
 <h2 style="margin-top:14px">Per-agent ceiling</h2>
 <p class="small mut">Each agent is a LiteLLM internal user; all of its keys on this gateway count against this window as well.</p>
 <div class="grid">
-<div><label>Max spend (USD)</label><input type="text" name="agent_max_budget" value="{{ budget.get('max_budget', 10.0) if res else 10 }}" required inputmode="decimal"></div>
-<div><label>Per</label><select name="agent_budget_duration">{% for d, l in [('1h', 'hour'), ('1d', 'day'), ('7d', 'week'), ('30d', '30 days')] %}<option value="{{ d }}" {{ 'selected' if (budget.get('budget_duration', '1d') if res else '1d') == d }}>{{ l }}</option>{% endfor %}</select></div>
+<div><label for="resource-agent_max_budget-1">Max spend (USD)</label><input type="text" id="resource-agent_max_budget-1" name="agent_max_budget" value="{{ budget.get('max_budget', 10.0) if res else 10 }}" required inputmode="decimal"></div>
+<div><label for="resource-agent_budget_duration-1">Per</label><select id="resource-agent_budget_duration-1" name="agent_budget_duration">{% for d, l in [('1h', 'hour'), ('1d', 'day'), ('7d', 'week'), ('30d', '30 days')] %}<option value="{{ d }}" {{ 'selected' if (budget.get('budget_duration', '1d') if res else '1d') == d }}>{{ l }}</option>{% endfor %}</select></div>
 </div>
 <div class="help">Set a global ceiling too, in <code>litellm.yaml</code> (<code>litellm_settings.max_budget</code>), and keep the vendors' own spend limits on. Keywright is a wall, not the only wall.</div>
 {% else %}
 {% if adapter == 'keywright' %}
 <p class="help">Built-in tools for inventory, hosting and network topology, discovery observations, subnets and IP allocations. Agents use the same approval gate and access rules as other resources. No URL or credentials are needed.</p>
+{% elif adapter == 'email' %}
+<p class="help">Agents can create <code>project-&lt;name&gt;@your-domain</code> and read only mailboxes they created. Allow the read tools separately for immediate inbox access. Opening this resource also allows creation.</p>
+<label for="email_provider">Provider</label><select name="email_provider" id="email_provider">{% for key, provider in email_providers.items() if not res or key == res.config.email_provider %}<option value="{{ key }}">{{ provider.label }}</option>{% endfor %}</select>
+<div class="grid" style="margin-top:15px">
+<div><label for="email_domain">Mail domain</label><input type="text" name="email_domain" id="email_domain" value="{{ res.config.email_domain if res else '' }}" placeholder="projects.example.com" required {% if res %}readonly{% endif %}></div>
+<div><label for="email_host">Server hostname</label><input type="text" name="email_host" id="email_host" value="{{ res.config.email_host if res else '' }}" placeholder="mail.example.com" required {% if res %}readonly{% endif %}></div>
+</div>
+<div class="help">Use the server hostname from Email Clients for the API and IMAP over TLS (993). Use a new resource to change the domain, server or account.</div>
+<label for="token_id">Provider username (DirectAdmin for MXroute)</label><input type="text" name="token_id" id="token_id" value="{{ res.config.token_id if res else '' }}" required {% if res %}readonly{% endif %}>
+<label for="email_api_key">API key</label><input type="password" name="api_secret" id="email_api_key" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the stored key' if res else 'Complete key, including any colons' }}" {% if not res %}required{% endif %}>
 {% elif connector %}
 <p class="help">This connector provides read-only API tools. Calls use the access rules and approvals configured below.</p>
 {% if res %}<p class="help">{{ connector.instructions }}</p>{% endif %}
-<label>Server base address</label><input type="url" name="url" value="{{ res.config.url if res else '' }}" placeholder="{{ connector.example_url }}" required>
+<label for="resource-url-2">Server base address</label><input type="url" id="resource-url-2" name="url" value="{{ res.config.url if res else '' }}" placeholder="{{ connector.example_url }}" required>
 <div class="help">Use HTTPS when available. HTTP sends the credential without transport encryption.</div>
 {% if adapter == 'proxmox' %}
-<label>API token ID</label><input type="text" name="token_id" value="{{ res.config.get('token_id', '') if res else '' }}" placeholder="keywright@pve!inventory" required>
+<label for="resource-token_id-1">API token ID</label><input type="text" id="resource-token_id-1" name="token_id" value="{{ res.config.get('token_id', '') if res else '' }}" placeholder="keywright@pve!inventory" required>
 {% endif %}
-<label>{{ connector.secret_label }}</label><input type="password" name="api_secret" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the stored credential' if res else '' }}" {% if not res %}required{% endif %}>
+<label for="resource-api_secret-1">{{ connector.secret_label }}</label><input type="password" id="resource-api_secret-1" name="api_secret" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the stored credential' if res else '' }}" {% if not res %}required{% endif %}>
 <div class="help">Stored on Keywright. Agents never receive this credential.</div>
 <details class="integration-advanced"><summary>TLS settings</summary>
-<label>TLS certificate verification</label><select name="verify_tls"><option value="1" {{ 'selected' if not res or res.config.get('verify_tls', True) }}>Verify certificate (recommended)</option><option value="0" {{ 'selected' if res and not res.config.get('verify_tls', True) }}>Skip certificate verification</option></select>
-<label>Custom CA bundle path <span class="mut">(optional, on the Keywright server)</span></label><input type="text" name="ca_bundle" value="{{ res.config.get('ca_bundle', '') if res else '' }}">
+<label for="resource-verify_tls-1">TLS certificate verification</label><select id="resource-verify_tls-1" name="verify_tls"><option value="1" {{ 'selected' if not res or res.config.get('verify_tls', True) }}>Verify certificate (recommended)</option><option value="0" {{ 'selected' if res and not res.config.get('verify_tls', True) }}>Skip certificate verification</option></select>
+<label for="resource-ca_bundle-1">Custom CA bundle path <span class="mut">(optional, on the Keywright server)</span></label><input type="text" id="resource-ca_bundle-1" name="ca_bundle" value="{{ res.config.get('ca_bundle', '') if res else '' }}">
 </details>
 {% elif adapter == 'omada' %}
 <p class="help">In Omada Global View, open <b>Settings → Platform Integration → Open API</b> and create an app in <b>Client</b> mode with access to the sites you want. This connector reads sites, devices and clients.</p>
-<label>Interface Access Address</label><input type="url" name="url" value="{{ res.config.url if res else '' }}" placeholder="https://omada.example:8043" required>
+<label for="resource-url-3">Interface Access Address</label><input type="url" id="resource-url-3" name="url" value="{{ res.config.url if res else '' }}" placeholder="https://omada.example:8043" required>
 <div class="help">Copy the address from Open API settings, including its port. Do not include an API path.</div>
-<label>Omada ID</label><input type="text" name="omada_id" value="{{ res.config.omada_id if res else '' }}" required>
-<label>Client ID</label><input type="text" name="client_id" value="{{ res.config.client_id if res else '' }}" required>
-<label>Client Secret</label><input type="password" name="client_secret" value="" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the stored secret' if res else '' }}" {% if not res %}required{% endif %}>
+<label for="resource-omada_id-1">Omada ID</label><input type="text" id="resource-omada_id-1" name="omada_id" value="{{ res.config.omada_id if res else '' }}" required>
+<label for="resource-client_id-1">Client ID</label><input type="text" id="resource-client_id-1" name="client_id" value="{{ res.config.client_id if res else '' }}" required>
+<label for="resource-client_secret-1">Client Secret</label><input type="password" id="resource-client_secret-1" name="client_secret" value="" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the stored secret' if res else '' }}" {% if not res %}required{% endif %}>
 <div class="help">Stored on Keywright. Agents never receive this credential.</div>
-<label>TLS certificate verification</label><select name="verify_tls"><option value="1" {{ 'selected' if not res or res.config.get('verify_tls', True) }}>Verify certificate (recommended)</option><option value="0" {{ 'selected' if res and not res.config.get('verify_tls', True) }}>Skip verification for a self-signed controller</option></select>
-<label>Custom CA bundle path <span class="mut">(optional, on the Keywright server)</span></label><input type="text" name="ca_bundle" value="{{ res.config.get('ca_bundle', '') if res else '' }}">
+<label for="resource-verify_tls-2">TLS certificate verification</label><select id="resource-verify_tls-2" name="verify_tls"><option value="1" {{ 'selected' if not res or res.config.get('verify_tls', True) }}>Verify certificate (recommended)</option><option value="0" {{ 'selected' if res and not res.config.get('verify_tls', True) }}>Skip verification for a self-signed controller</option></select>
+<label for="resource-ca_bundle-2">Custom CA bundle path <span class="mut">(optional, on the Keywright server)</span></label><input type="text" id="resource-ca_bundle-2" name="ca_bundle" value="{{ res.config.get('ca_bundle', '') if res else '' }}">
 {% else %}
 {% if preset and preset.url %}
 <input type="hidden" name="url" value="{{ preset.url }}"><input type="hidden" name="auth_type" value="{{ preset.auth_type }}">
 <p class="help">You'll authorize access on {{ preset.title }}. Keywright keeps the connection credentials; your agents use the access rules you choose here.</p>
 <details class="integration-advanced"><summary>Advanced connection settings</summary>
 {% else %}
-<label>Streamable HTTP URL</label><input type="url" name="url" value="{{ res.config.url if res else '' }}" required>
+<label for="resource-url-4">Streamable HTTP URL</label><input type="url" id="resource-url-4" name="url" value="{{ res.config.url if res else '' }}" required>
 {% endif %}
 {% set oauth = res.config.get('oauth', {}) if res else {} %}
 {% if not (preset and preset.url) %}
-<label>Authentication</label><select name="auth_type">
+<label for="resource-auth_type-1">Authentication</label><select id="resource-auth_type-1" name="auth_type">
 <option value="headers" {{ 'selected' if not res or res.config.get('auth_type') != 'oauth' }}>Headers / API token</option>
 <option value="oauth" {{ 'selected' if res and res.config.get('auth_type') == 'oauth' }}>OAuth — connect in your browser</option>
 </select>
 <div class="help">Choose the authentication method required by your server. For OAuth, save and then connect in your browser.</div>
 {% endif %}
 <details style="margin-top:12px"><summary>Advanced OAuth settings</summary>
-<label>Client ID (optional)</label><input name="oauth_client_id" value="{{ oauth.get('client_id', '') }}" autocomplete="off">
+<label for="resource-oauth_client_id-1">Client ID (optional)</label><input id="resource-oauth_client_id-1" name="oauth_client_id" value="{{ oauth.get('client_id', '') }}" autocomplete="off">
 <div class="help">Leave blank for automatic client registration. For a pre-registered client, use the callback <code>{{ oauth_callback }}</code> on your configured public HTTPS URL.</div>
-<label>Client authentication</label><select name="oauth_auth_method">
+<label for="resource-oauth_auth_method-1">Client authentication</label><select id="resource-oauth_auth_method-1" name="oauth_auth_method">
 {% for method in ['none', 'client_secret_basic', 'client_secret_post'] %}<option value="{{ method }}" {{ 'selected' if oauth.get('token_endpoint_auth_method', 'none') == method }}>{{ method }}</option>{% endfor %}
 </select>
-<label>Client secret (optional; leave blank to keep stored secret)</label><input type="password" name="oauth_client_secret" autocomplete="new-password">
-<label>Scopes (optional, space separated)</label><input name="oauth_scope" value="{{ oauth.get('scope', '') }}">
+<label for="resource-oauth_client_secret-1">Client secret (optional; leave blank to keep stored secret)</label><input type="password" id="resource-oauth_client_secret-1" name="oauth_client_secret" autocomplete="new-password">
+<label for="resource-oauth_scope-1">Scopes (optional, space separated)</label><input id="resource-oauth_scope-1" name="oauth_scope" value="{{ oauth.get('scope', '') }}">
 <div class="help">Leave blank to use the MCP server's advertised scopes.</div>
-<label>Additional OAuth origins (optional, comma separated)</label><input name="oauth_origins" value="{{ oauth.get('origins', preset.oauth_origins if preset else []) | join(', ') }}" placeholder="https://login.example.com">
+<label for="resource-oauth_origins-1">Additional OAuth origins (optional, comma separated)</label><input id="resource-oauth_origins-1" name="oauth_origins" value="{{ oauth.get('origins', preset.oauth_origins if preset else []) | join(', ') }}" placeholder="https://login.example.com">
 <div class="help">The MCP server's origin is trusted by default. Add an origin only when your provider uses a separate authorization server.</div>
 </details>
-<label>Headers (one per line, <code>Name: value</code>; stored secrets show as ***)</label>
-<textarea name="headers">{% if res %}{% for k, v in res.config.headers.items() %}{{ k }}: {{ '***' if ('auth' in k.lower() or 'token' in k.lower() or 'key' in k.lower()) else v }}
+<label for="resource-headers-1">Headers (one per line, <code>Name: value</code>; stored secrets show as ***)</label><textarea id="resource-headers-1" name="headers">{% if res %}{% for k, v in res.config.headers.items() %}{{ k }}: {{ '***' if ('auth' in k.lower() or 'token' in k.lower() or 'key' in k.lower()) else v }}
 {% endfor %}{% endif %}</textarea>
 {% if preset and preset.url %}</details>{% endif %}
 {% endif %}
@@ -158,18 +164,15 @@ Test connection checks SSH connectivity only.</p>
 <option value="redact" {{ 'selected' if inspection_mode == 'redact' }}>Redact detected credentials</option>
 </select>
 <div class="help">Start with Observe to check compatibility: it reports findings and delivers original output. Redact removes configured credentials and recognizable secrets. Suspicious instructions are advisory only. Scanning is local; no external AI receives results. Images, audio, binary resources, linked content and results over 256 KiB cannot be fully inspected and are withheld in Redact mode. Results needing changes to structured data are also withheld to preserve the tool's output schema. The tool has already run when a result is withheld. Findings appear in the audit log and result metadata.</div>
-<label>Argument keys that qualify a call <span class="mut">(comma-separated dotted names, optional)</span></label>
-<input type="text" name="arg_keys" value="{{ (res.config.arg_keys or []) | join(', ') if res else ('site_id' if adapter == 'omada' else '') }}" placeholder="service, entity_id, data.entity_id, identifier">
+<label for="resource-arg_keys-1">Argument keys that qualify a call <span class="mut">(comma-separated dotted names, optional)</span></label><input type="text" id="resource-arg_keys-1" name="arg_keys" value="{{ (res.config.arg_keys or []) | join(', ') if res else ('site_id' if adapter == 'omada' else '') }}" placeholder="service, entity_id, data.entity_id, identifier">
 <div class="help">Each key present in a call adds a path such as <code>mcp/{{ res.name if res else 'ha' }}/tools/call_service/service=light.turn_on</code>. A rule or grant on the bare tool still covers every call; a deny on one qualifier blocks just that value. Without keys, calls are gated per tool.</div>
-<label style="margin-top:8px">Bundles <span class="mut">(one per line: <code>name: tools/ha_get_*, tools/ha_search</code>; agents request <code>mcp/{{ res.name if res else 'ha' }}/bundle/&lt;name&gt;</code>)</span></label>
-<textarea name="bundles_text" rows="5" placeholder="read-only: tools/ha_get_*, tools/ha_search&#10;destructive: tools/ha_restart, tools/ha_call_service/service=turn_off">{{ bundles_text(res.config.get('bundles')) if res else bundles_text(inventory_bundles) if adapter == 'keywright' else '' }}</textarea>
-<label style="margin-top:8px">Hazard catalog <span class="mut">(one per line: <code>high: tools/ha_manage_app, tools/ha_call_service/service=homeassistant.*</code>; severities medium, high, critical)</span></label>
-<textarea name="hazard_tools_text" rows="3" placeholder="high: tools/ha_manage_app&#10;critical: tools/ha_call_service/service=homeassistant.stop">{{ bundles_text(res.config.get('hazard_tools')) if res else '' }}</textarea>
+<label style="margin-top:8px" for="resource-bundles_text-1">Bundles <span class="mut">(one per line: <code>name: tools/ha_get_*, tools/ha_search</code>; agents request <code>mcp/{{ res.name if res else 'ha' }}/bundle/&lt;name&gt;</code>)</span></label><textarea id="resource-bundles_text-1" name="bundles_text" rows="5" placeholder="read-only: tools/ha_get_*, tools/ha_search&#10;destructive: tools/ha_restart, tools/ha_call_service/service=turn_off">{{ bundles_text(res.config.get('bundles')) if res else bundles_text(inventory_bundles) if adapter == 'keywright' else '' }}</textarea>
+<label style="margin-top:8px" for="resource-hazard_tools_text-1">Hazard catalog <span class="mut">(one per line: <code>high: tools/ha_manage_app, tools/ha_call_service/service=homeassistant.*</code>; severities medium, high, critical)</span></label><textarea id="resource-hazard_tools_text-1" name="hazard_tools_text" rows="3" placeholder="high: tools/ha_manage_app&#10;critical: tools/ha_call_service/service=homeassistant.stop">{{ bundles_text(res.config.get('hazard_tools')) if res else '' }}</textarea>
 <div class="help">A tool whose name says delete, restart, reset… is flagged <b>medium</b> on its own (shown to you; access unchanged). <b>High</b> needs a fresh once-only approval whatever access exists; <b>critical</b> is refused. A qualifier such as <code>service=…</code> needs that argument key listed above.</div>
 <label class="inline" style="margin-top:8px"><input type="checkbox" name="audit_handle" value="1" {{ 'checked' if not res or res.config.get('audit_handle', True) }}> append a <code>[keywright] audit #…</code> line and <code>_meta.keywright</code> to results so agents can cite the approval</label>
 </details>
 {% endif %}
-<div class="integration-actions">{% if preset and preset.auth_type == 'oauth' and not res %}<button class="btn p" name="setup_action" value="connect">Continue to {{ preset.title }}</button><p>Saves this resource, then opens {{ preset.title }} sign-in.</p>{% else %}<button class="btn p">{{ 'Save' if res else 'Add resource' }}</button>{% endif %}</div>
+<div class="integration-actions"><a class="btn" href="/ui/resources">Cancel</a>{% if preset and preset.auth_type == 'oauth' and not res %}<button class="btn p" name="setup_action" value="connect">Continue to {{ preset.title }}</button><p>Saves this resource, then opens {{ preset.title }} sign-in.</p>{% else %}<button class="btn p">{{ 'Save' if res else 'Add resource' }}</button>{% endif %}</div>
 </form>
 {% if res and kind == 'mcp' and res.config.get('auth_type') == 'oauth' %}
 <h2>OAuth connection</h2>
@@ -188,9 +191,9 @@ Test connection checks SSH connectivity only.</p>
 <h2>Active leases</h2>
 {% if leases.leases %}
 <table class="data-table"><thead><tr><th>Agent</th><th>Models</th><th>Spent / ceiling</th><th>Time left</th></tr></thead><tbody>
-{% for k in leases.leases %}<tr><td>{{ k.agent }}</td><td class="small">{{ k.row.models | join(', ') }}</td>
-<td>{% if k.spend %}${{ '%.2f' | format(k.spend.spend) }}{% else %}?{% endif %} / ${{ '%.2f' | format(k.row.limits.max_budget or 0) }}</td>
-<td class="small mut">{{ k.remaining }}{% if k.row.request_id %} · <a href="/ui/requests/{{ k.row.request_id }}">Approval</a>{% endif %}</td></tr>{% endfor %}
+{% for k in leases.leases %}<tr><td data-label="Agent">{{ k.agent }}</td><td data-label="Models" class="small">{{ k.row.models | join(', ') }}</td>
+<td data-label="Spent / ceiling">{% if k.spend %}${{ '%.2f' | format(k.spend.spend) }}{% else %}?{% endif %} / ${{ '%.2f' | format(k.row.limits.max_budget or 0) }}</td>
+<td data-label="Time left" class="small mut">{{ k.remaining }}{% if k.row.request_id %} · <a href="/ui/requests/{{ k.row.request_id }}">Approval</a>{% endif %}</td></tr>{% endfor %}
 </tbody></table>
 <p class="small"><b>Exposure remaining: ${{ '%.2f' | format(leases.exposure) }}</b> <span class="mut">· what every active lease on this gateway could still spend if it all went wrong right now</span></p>
 {% else %}<p class="small mut">No active leases. Nothing can be spent through this gateway until you approve a request.</p>{% endif %}
@@ -209,13 +212,10 @@ Test connection checks SSH connectivity only.</p>
 <details class="card enrollment-option">
 <summary>Enrol with a password <span class="small mut">(used once, not stored)</span></summary>
 <form method="post" action="/ui/resources/{{ res.id }}/enroll">
-<label>Log in as <span class="mut">(leave blank for {{ res.config.user }}; set this when root can't SSH with a password)</span></label>
-<input type="text" name="login_user" placeholder="{{ res.config.user }}" autocomplete="off">
-<label>That user's password</label><input type="password" name="password" required autocomplete="off">
-<label>Become {{ res.config.user }} via</label>
-<select name="escalate"><option value="">not needed (logging in as {{ res.config.user }})</option><option value="sudo">sudo</option><option value="su">su -</option></select>
-<label>Root password <span class="mut">(for su; for sudo only if it differs from the login password)</span></label>
-<input type="password" name="root_password" autocomplete="off">
+<label for="resource-login_user-1">Log in as <span class="mut">(leave blank for {{ res.config.user }}; set this when root can't SSH with a password)</span></label><input type="text" id="resource-login_user-1" name="login_user" placeholder="{{ res.config.user }}" autocomplete="off">
+<label for="resource-password-1">That user's password</label><input type="password" id="resource-password-1" name="password" required autocomplete="off">
+<label for="resource-escalate-1">Become {{ res.config.user }} via</label><select id="resource-escalate-1" name="escalate"><option value="">not needed (logging in as {{ res.config.user }})</option><option value="sudo">sudo</option><option value="su">su -</option></select>
+<label for="resource-root_password-1">Root password <span class="mut">(for su; for sudo only if it differs from the login password)</span></label><input type="password" id="resource-root_password-1" name="root_password" autocomplete="off">
 <label class="inline" style="margin-top:8px"><input type="checkbox" name="restrict" value="1" checked> restrict the key to this Keywright's IP (<code>from=</code>)</label>
 <div style="margin-top:10px"><button class="btn p">Install key &amp; verify</button></div>
 </form>
@@ -231,6 +231,20 @@ Test connection checks SSH connectivity only.</p>
 {% endif %}
 {% endif %}
 {% if res %}
+{% if adapter == 'email' %}
+<h2>Project mailboxes</h2>
+<p><a href="/ui/access?resource={{ res.id }}">Edit access</a> · For immediate reads, allow <code>email_list</code>, <code>email_inbox</code> and <code>email_read</code> for the intended agent. To review each creation, set the resource to <b>Ask for approval</b> and <code>email_create</code> to <b>Use default</b>. After saving, verify it shows <b>Approval required</b>.</p>
+{% for mailbox in mailboxes %}
+<div class="card"><b>{{ mailbox.address }}</b> · {{ mailbox.owner }} · {{ mailbox.status }}
+{% if mailbox.status == 'unconfirmed' %}<p>Verify creation with the provider. If it exists, have the owner try <code>kw email inbox</code> before retiring it.</p>{% endif %}
+<details><summary>Retire local access</summary>
+<form method="post" action="/ui/resources/{{ res.id }}/email/forget">
+<input type="hidden" name="address" value="{{ mailbox.address }}"><input type="hidden" name="created" value="{{ mailbox.created_at.isoformat() }}">
+<input type="hidden" name="status" value="{{ mailbox.status }}">
+<label class="inline"><input type="checkbox" name="confirmed" value="1" required> I have verified this mailbox is retired or absent at the provider. Forgetting the password cannot be undone and does not delete remote mail.</label>
+<button class="btn bad">Forget local credential</button></form></details></div>
+{% else %}<p class="mut">No project mailboxes yet.</p>{% endfor %}
+{% endif %}
 <div class="row" style="margin-top:12px">
 <form method="post" action="/ui/resources/{{ res.id }}/probe"><button class="btn">Test connection</button></form>
 <form method="post" action="/ui/resources/{{ res.id }}/delete" onsubmit="return confirm('Delete this resource?')"><button class="btn bad">Delete</button></form>

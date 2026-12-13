@@ -64,8 +64,12 @@ class TaskFields(Input):
 
 
 class TaskCreate(TaskFields):
-    board_id: str | None = None
-    project_id: str | None = None
+    board_id: str | None = Field(
+        default=None, pattern=r"\S",
+        description="Active board ID from work_list_task_destinations. Omit both destination fields for General.")
+    project_id: str | None = Field(
+        default=None, pattern=r"\S",
+        description="Active project ID, as an alternative to board_id. Creating a task requires no board grant.")
 
 
 class TaskPatch(Input):
@@ -156,6 +160,20 @@ async def list_boards(db, agent=None, include_archived=False, offset=0, limit=10
                        for b, p in rows[:limit]], "next_offset": offset + limit if len(rows) > limit else None}
 
 
+async def list_task_destinations(db, agent=None, offset=0, limit=100):
+    """Creation targets only: no board content, descriptions, permissions or host context."""
+    await active_agent(db, agent)
+    offset, limit = max(0, offset), min(100, max(1, limit))
+    rows = (await db.execute(select(Board.id, Board.name, Board.project_id).outerjoin(
+        Project, Board.project_id == Project.id).where(
+            or_(Project.id.is_(None), Project.archived.is_(False)))
+        .order_by(Board.kind, Board.name, Board.id).offset(offset).limit(limit + 1))).all()
+    return {"destinations": [{"board_id": row.id, "name": row.name,
+                              "project_id": row.project_id, "active": True}
+                             for row in rows[:limit]],
+            "next_offset": offset + limit if len(rows) > limit else None}
+
+
 async def commit(db, kind, **fields):
     await db.commit()
     events.publish("work.changed", kind=kind, **fields)
@@ -210,17 +228,25 @@ async def set_access(db, board_id, agent_id, permissions):
     await commit(db, "access", board_id=board_id)
 
 
-async def resolve_board(db, board_id, project_id, agent):
+async def resolve_creation_board(db, board_id, project_id, agent):
+    """Enabled agents may submit work without gaining access to the destination board."""
+    await active_agent(db, agent)
     if project_id:
         destination = await db.scalar(select(Board).where(Board.project_id == project_id))
         if not destination:
-            raise TaskError("not_found", "Project not found.")
+            raise TaskError("not_found", "Project not found. Choose an active task destination, or omit the project to use General.")
         if board_id and board_id != destination.id:
-            raise TaskError("invalid_arguments", "Project and board disagree.")
+            raise TaskError("invalid_arguments", "Project and board disagree. Supply one destination, or choose a matching project and board.")
         board_id = destination.id
     if not board_id:
         board_id = await db.scalar(select(Board.id).where(Board.key == "kw"))
-    return await board_access(db, board_id, agent, "write", writable=True)
+    board = await db.get(Board, board_id, populate_existing=True) if board_id else None
+    if not board:
+        raise TaskError("not_found", "Board not found. Choose an active task destination, or omit the board to use General.")
+    project = await db.get(Project, board.project_id, populate_existing=True) if board.project_id else None
+    if project and project.archived:
+        raise TaskError("invalid_transition", "This project is archived. Choose an active project or General, or ask the owner to unarchive it.")
+    return board
 
 
 async def assignment(db, value, board_id):
@@ -257,7 +283,7 @@ async def activity(db, task, agent, kind, data=None, notify=False):
 
 async def create_task(db, data: TaskCreate, agent=None):
     await lock(db)
-    board = await resolve_board(db, data.board_id, data.project_id, agent)
+    board = await resolve_creation_board(db, data.board_id, data.project_id, agent)
     values = data.model_dump(exclude={"board_id", "project_id", "assignee"})
     validate_fields(values)
     if agent and data.status not in ("backlog", "ready"):
@@ -268,9 +294,15 @@ async def create_task(db, data: TaskCreate, agent=None):
     db.add(task)
     await db.flush()
     await activity(db, task, agent, "created", notify=task.assignee_kind == "owner")
-    await commit(db, "task", task_id=task.id)
-    return serialize(task, board, details=True, source=await db.scalar(
+    result = serialize(task, board, details=True, source=await db.scalar(
         select(ExternalIssue).where(ExternalIssue.task_id == task.id)))
+    if agent:
+        access = await db.get(BoardAgentAccess, (board.id, agent.id), populate_existing=True)
+        if not access or not access.read:
+            # The position reflects other tasks in the same board column.
+            del result["position"]
+    await commit(db, "task", task_id=task.id)
+    return result
 
 
 def serialize(task, board, details=False, source=None):

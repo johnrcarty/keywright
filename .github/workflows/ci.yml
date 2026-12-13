@@ -44,8 +44,8 @@ jobs:
         env:
           KNOWLEDGE_TEST_PG_URL: postgresql://knowledge:isolated-ci-only@127.0.0.1:${{ job.services.knowledge-postgres.ports['5432'] }}/knowledge
         run: python -m pytest -q
-      - name: Verify topology layout
-        run: node --test tests/test_topology_layout.cjs
+      - name: Verify topology layout and Hermes approval cards
+        run: node --test tests/test_topology_layout.cjs client/tests/hermes_desktop.mjs
       - name: Build distributions
         run: |
           python -m build client --outdir dist

@@ -3574,5 +3574,21 @@
     "source_path": "libffi-3.4.6/LICENSE",
     "source_sha256": "9ac790464c1eb2f5ab5809e978a1683e9393131aede72d1b0a0703771d3c6cda",
     "text_sha256": "67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195"
+  },
+  {
+    "component": "markdown-it-py",
+    "version": "4.2.0",
+    "ecosystem": "pypi",
+    "source_path": "markdown_it_py-4.2.0/LICENSE",
+    "source_sha256": "04a21681d6fbb623de53f6f364d352309d4094dd4194040a10fd51833e418d49",
+    "text_sha256": "4a2260d6e2cd0f5a151a1e86dbfe7d3ed552b1e2beabf9941c1ba5c49cbce484"
+  },
+  {
+    "component": "mdurl",
+    "version": "0.1.2",
+    "ecosystem": "pypi",
+    "source_path": "mdurl-0.1.2/LICENSE",
+    "source_sha256": "bb413d29f5eea38f31dd4754dd7377d4465116fb207585f97bf925588687c1ba",
+    "text_sha256": "7c605df6e28667a9603118e98274f64a49ce3eed0d26fccce9534a345e0ef955"
   }
 ]

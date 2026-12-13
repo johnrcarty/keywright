@@ -8,7 +8,7 @@ from collections import defaultdict
 from keywright.patterns import covers, overlaps
 from sqlalchemy import select
 
-from .access import constraint_label, grant_constraints
+from .access import constraint_label, grant_constraints, operation_matches, operations
 from .models import AccessRequest, Agent, Grant, Policy, Resource, now
 
 
@@ -17,6 +17,45 @@ def remaining(expires_at, at) -> str:
         return "Until used or revoked"
     seconds = (expires_at - at).total_seconds()
     return "Expired" if seconds <= 0 else f"{max(1, math.ceil(seconds / 60))}m remaining"
+
+
+def approval_summary(req, grants, rules, at, *, active_only=False) -> dict:
+    """One human decision, even when it created permissions on several resources."""
+    from keywright.patterns import resource_of
+
+    from . import approvals
+
+    paths = list(req.patterns) if req and not active_only else [g.pattern for g in grants]
+    resources = sorted({parts[1] for path in paths if (parts := resource_of(path))})
+    ops = operations(req.detail) if req else []
+    active = [g for g in grants if g.is_active(at, g.session_id)]
+    if active_only:
+        ops = [(pats, op) for pats, op in ops if all(
+            any(covers(g.pattern, path) and operation_matches(grant_constraints(g, req), op) for g in active)
+            for path in (pats or req.patterns))]
+    if active:
+        state = "Active"
+    elif rules:
+        state = "Standing rule"
+    elif grants and all(g.revoked_at for g in grants):
+        state = "Revoked"
+    elif grants and all(g.uses_remaining == 0 for g in grants):
+        state = "Used"
+    elif grants and all(g.expires_at and g.expires_at <= at for g in grants):
+        state = "Expired"
+    elif grants:
+        state = "Ended"
+    elif req and req.status == "approved":
+        state = "No current permission"
+    else:
+        state = req.status.capitalize() if req else "Ended"
+    expiry = max((g.expires_at for g in active if g.expires_at), default=None)
+    return {"request": req, "grants": grants, "rules": rules, "active": active,
+            "resources": resources, "resource_count": len(resources), "operations": ops,
+            "operation_count": len(ops), "state": state, "paths": paths,
+            "label": approvals.decision_label(req) if req else approvals.SCOPE_LABELS.get(grants[0].scope, "Approval"),
+            "remaining": remaining(expiry, at) if active else None,
+            "created_at": req.created_at if req else grants[0].created_at}
 
 
 async def overview(db) -> dict:
@@ -41,10 +80,10 @@ async def overview(db) -> dict:
     for (agent_id, _), members in groups.items():
         first = members[0]
         req = requests.get(first.request_id)
-        leases.append({"agent_id": agent_id, "request": req, "grants": members,
+        leases.append({**approval_summary(req, members, [], at, active_only=True), "agent_id": agent_id,
                        "constraints": grant_constraints(first, req),
                        "label": constraint_label(grant_constraints(first, req)),
-                       "remaining": remaining(first.expires_at, at), "scope": first.scope,
+                       "scope": first.scope,
                        "session_id": first.session_id})
     # Match every rule and grant against every target once, not once per agent.
     scopes = {res.id: res.path_prefix + "/**" for res in resources}
@@ -77,6 +116,20 @@ async def overview(db) -> dict:
                          "leases": [g for g in leases if g["agent_id"] == agent.id]})
     return {"access_agents": by_agent, "lease_count": len(leases), "target_count": len(resources),
             "agent_count": len(agents)}
+
+
+async def history_summaries(db, requests) -> list[dict]:
+    """Load complete permission sets after paging requests, never page individual grant rows."""
+    ids = [req.id for req in requests]
+    grants = defaultdict(list)
+    rules = defaultdict(list)
+    if ids:
+        for grant in (await db.scalars(select(Grant).where(Grant.request_id.in_(ids)))):
+            grants[grant.request_id].append(grant)
+        for rule in (await db.scalars(select(Policy).where(Policy.request_id.in_(ids)))):
+            rules[rule.request_id].append(rule)
+    at = now()
+    return [approval_summary(req, grants[req.id], rules[req.id], at) for req in requests]
 
 
 # ---- the Grants page: agent -> resource -> approval, newest first ---------------------------------

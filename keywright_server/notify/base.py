@@ -41,6 +41,7 @@ class Notifier(ABC):
     description: str = ""
     fields: ClassVar[list[Field]] = []
     supports_actions: bool = False  # can render decision buttons (vs. links only)
+    probe_checks_connection: bool = False
     max_actions: int = 3
 
     def __init__(self, config: dict[str, Any]):

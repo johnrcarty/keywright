@@ -5,6 +5,7 @@
 .acc-group-head h2{margin:0;font-size:16px;text-transform:capitalize}
 .acc-row{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;justify-content:space-between;padding:9px 0;border-top:1px solid var(--line)}
 .acc-row.changed{background:rgba(90,169,255,.07)}
+.acc-pending{display:none}.acc-row.changed .acc-effective{display:none}.acc-row.changed .acc-pending{display:block}
 .acc-name{min-width:0;flex:1 1 240px}.acc-name b{word-break:break-all}.acc-name code{font-size:11px;word-break:break-all}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;flex:0 0 auto}
 .seg label{margin:0;padding:6px 11px;font-size:13px;cursor:pointer;color:var(--mut);border-left:1px solid var(--line)}
@@ -19,7 +20,8 @@
 @media (max-width:700px){.acc-save{bottom:62px}}
 </style>
 <h1>Access</h1>
-<p class="page-intro">Everything a server offers, and what one agent may do with each. <b>Allow</b> and <b>Deny</b> are standing rules; <b>Ask</b> means no rule, so the resource default decides (usually a prompt on your phone). Saving writes only what changed.</p>
+{% include "_access_nav.html" %}
+<p class="page-intro"><b>Allow</b> and <b>Deny</b> set a standing rule. <b>Use default</b> removes this exact rule; other rules and the resource default still apply.</p>
 
 {% if ag %}
 <section class="card" aria-label="Agent settings">
@@ -43,15 +45,17 @@
 <button class="btn">Show</button>
 {% if res and res.kind == 'mcp' %}<button class="btn" name="refresh" value="1">Refresh tool list</button>{% endif %}
 </form>
-{% if res and res.kind == 'mcp' %}<p class="small mut">Scope narrows each rule to calls with that argument (for example <code>account_name=agents</code>), on the tools that take it. Keys: {{ arg_keys|join(', ') or 'none' }}. Resource default: <b>{{ res.default_mode }}</b>.</p>{% endif %}
+{% if res %}<p class="small mut">Standing access {{ 'for ' ~ ag.name if ag else 'shared by every agent; individual agent rules may differ' }} · <a href="/ui/resources/{{ res.id }}">Resource default: {{ res.default_mode }}</a> · <a href="/ui/approvals?tab=active">Temporary approvals</a> may also grant access. Flagged operations still require a separate decision or are refused.</p>{% endif %}
+{% if res and res.kind == 'ssh' %}<p class="small mut">Standing access is shown for the default SSH account <code>{{ res.config.get('user') or 'root' }}</code>. Host operation rules cover every command or file path in that category. They also apply to alternate accounts when the agent has separate user permission for <code>ssh/{{ res.name }}/user/&lt;account&gt;</code>. Use <a href="/ui/policies">Advanced rules</a> to add a narrower permission.</p>{% endif %}
+{% if res and res.kind == 'mcp' %}<p class="small mut">Scope narrows rules to calls with that argument, on tools that take it. Keys: {{ arg_keys|join(', ') or 'none' }}. Calls with several argument keys must satisfy each required path.</p>{% endif %}
 
-{% if not resources %}<div class="card"><p class="mut">No MCP servers or LLM gateways yet. <a href="/ui/resources">Add one</a>.</p></div>{% endif %}
+{% if not resources %}<div class="card"><p class="mut">No resources yet. <a href="/ui/resources">Add an SSH host, MCP server or LLM gateway</a>.</p></div>{% endif %}
 {% if error %}<div class="card"><b style="color:var(--bad)">{{ error }}</b></div>{% endif %}
 
 {% if drift %}
 <div class="card" role="status">
 <b>Tool changes on {{ res.name }}</b> <span class="small mut">since the baseline of {{ (res.config.tools_seen_at or '')[:16] }}, found {{ (drift.at or '')[:16] }}</span>
-{% if drift.added %}<div class="small">New: {% for t in drift.added %}<code>{{ t }}</code> {% endfor %}<span class="mut">(no rule covers them, so they ask)</span></div>{% endif %}
+{% if drift.added %}<div class="small">New: {% for t in drift.added %}<code>{{ t }}</code> {% endfor %}<span class="mut">(existing rules and resource defaults apply)</span></div>{% endif %}
 {% if drift.removed %}<div class="small">Removed: {% for t in drift.removed %}<code>{{ t }}</code> {% endfor %}</div>{% endif %}
 {% for c in drift.changed %}<div class="small">Changed: <code>{{ c.tool }}</code>{% if c.new_args %} · new arguments <b>{{ c.new_args|join(', ') }}</b> <span class="mut">(not checked by any rule until listed in the resource's argument keys)</span>{% endif %}{% if c.dropped_args %} · dropped {{ c.dropped_args|join(', ') }}{% endif %}</div>{% endfor %}
 <form method="post" action="/ui/resources/{{ res.id }}/tools/accept" style="margin-top:8px"><input type="hidden" name="agent" value="{{ ag.id if ag else '' }}"><button class="btn sm">I've reviewed these; make today's list the baseline</button></form>
@@ -61,10 +65,11 @@
 {% if groups %}
 <form method="post" action="/ui/access" id="acc-form">
 <input type="hidden" name="resource" value="{{ res.id }}"><input type="hidden" name="agent" value="{{ ag.id if ag else '' }}"><input type="hidden" name="scope" value="{{ scope }}">
+<input type="hidden" name="policy_snapshot" value="{{ policy_snapshot }}">
 {% for group, rows in groups.items() %}
 <section class="card acc-group" aria-labelledby="g-{{ loop.index }}">
 <div class="acc-group-head"><h2 id="g-{{ loop.index }}">{{ group }} <span class="mut small">{{ rows|length }}</span></h2>
-{% if group != 'gone' %}<div class="acc-bulk" data-group="{{ loop.index }}"><span class="small mut">All:</span>{% for s in ['allow','ask','deny'] %}<button type="button" class="btn sm" data-set="{{ s }}">{{ s|capitalize }}</button>{% endfor %}</div>{% endif %}</div>
+{% if group != 'gone' %}<div class="acc-bulk" data-group="{{ loop.index }}"><span class="small mut">All:</span>{% for s in ['allow','ask','deny'] %}<button type="button" class="btn sm" data-set="{{ s }}">{{ 'Use default' if s == 'ask' else s|capitalize }}</button>{% endfor %}</div>{% endif %}</div>
 {% set gi = loop.index %}
 {% for r in rows %}
 <div class="acc-row" data-group="{{ gi }}" data-initial="{{ r.state }}">
@@ -72,13 +77,15 @@
 {% if r.flag == 'new' %} <span class="pill pending">new</span>{% elif r.flag == 'changed' %} <span class="pill high">changed</span>{% elif r.flag == 'gone' %} <span class="pill revoked">gone</span>{% endif %}
 {% if r.description %}<div class="small mut">{{ r.description }}</div>{% endif %}
 <div><code>{{ r.pattern }}</code></div>
+<div class="small acc-effective">Standing access: <span class="pill {{ r.outcome_class }}">{{ r.outcome }}</span> · <a href="{{ r.source_url }}">{{ r.source }}</a></div>
+<div class="small mut acc-pending">Save to recalculate standing access</div>
 {% if r.new_args %}<div class="small" style="color:var(--warn)">New arguments: {{ r.new_args|join(', ') }}</div>{% endif %}
 {% if r.everyone and r.everyone != 'ask' %}<div class="small">Every-agent rule: <span class="pill {{ r.everyone }}">{{ r.everyone }}</span></div>{% endif %}
-{% for c in r.covered_by %}<div class="small">Also decided by <code>{{ c }}</code></div>{% endfor %}
-{% if r.other_rules %}<div class="small mut">{{ r.other_rules }} other rule(s) on this tool (qualified or constrained), <a href="/ui/policies">see Rules</a></div>{% endif %}
+{% for c in r.covered_by %}<div class="small">Broader rule: <code>{{ c }}</code></div>{% endfor %}
+{% if r.other_rules %}<div class="small mut">{{ r.other_rules }} other rule(s) for this operation, <a href="/ui/policies">see Advanced rules</a></div>{% endif %}
 </div>
 <div class="seg" role="radiogroup" aria-label="{{ r.name }}">
-{% for s in ['allow','ask','deny'] %}<label><input type="radio" name="s:{{ r.name }}" value="{{ s }}" {{ 'checked' if r.state == s }}><span>{{ s|capitalize }}</span></label>{% endfor %}
+{% for s in ['allow','ask','deny'] %}<label><input type="radio" name="s:{{ r.name }}" value="{{ s }}" {{ 'checked' if r.state == s }}><span>{{ 'Use default' if s == 'ask' else s|capitalize }}</span></label>{% endfor %}
 </div>
 </div>
 {% endfor %}

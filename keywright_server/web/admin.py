@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import json
 import logging
 import os
 import secrets
@@ -13,6 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Form, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
@@ -21,7 +23,7 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from keywright.hazards import SEVERITIES
 from keywright.hazards import blocks as hazard_blocks
 from keywright.patterns import validate
-from sqlalchemy import String, cast, desc, func, or_, select
+from sqlalchemy import String, cast, delete, desc, func, or_, select
 from starlette.concurrency import run_in_threadpool
 
 from .. import (
@@ -29,6 +31,7 @@ from .. import (
     approvals,
     audit,
     bundles,
+    email_providers,
     events,
     homelab,
     integrations,
@@ -58,7 +61,7 @@ from ..access import (
 from ..config import settings
 from ..db import session
 from ..mcp_server import hash_token
-from ..models import AccessRequest, Agent, AuditEvent, Grant, Nudge, Policy, Resource, now
+from ..models import AccessRequest, Agent, AuditEvent, Grant, Nudge, Policy, ProjectMailbox, Resource, now
 from ..notify.base import operation_line, registry
 from ..notify.manager import DEFAULT_BUTTONS, manager
 from ..settings_store import get as get_setting
@@ -76,6 +79,7 @@ templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.filters["shellquote"] = shlex.quote
 templates.env.filters["redact"] = audit._scrub
 templates.env.globals.update(scope_labels=approvals.SCOPE_LABELS, scopes=approvals.SCOPES,
+                             offered_scopes=approvals.offered_scopes,
                              bundles_text=bundles.format_text, operation_detail=operation_detail,
                              operations=operations, binds_exactly=binds_exactly, path_scoped=path_scoped,
                              constraint_label=constraint_label, remaining=access_view.remaining,
@@ -240,6 +244,7 @@ async def _live_payload(db, event: dict[str, Any]) -> dict[str, Any] | None:
     if kind == "resync":
         return {**event, **await _live_state(db)}
     counts = await _counts(db)
+    event = {**event, "active_html": _render("_active_approvals.html", **await access_view.overview(db))}
     if kind == "knowledge.proposed":
         proposals = await _pending_proposals(db, event["id"])
         if not proposals:
@@ -259,7 +264,9 @@ async def _live_payload(db, event: dict[str, Any]) -> dict[str, Any] | None:
 
 
 async def _live_state(db) -> dict[str, Any]:
-    return {"counts": await _counts(db), "html": _render("_live.html", **await _waiting(db))}
+    await approvals.expire_stale(db)
+    return {"counts": await _counts(db), "html": _render("_live.html", **await _waiting(db)),
+            "active_html": _render("_active_approvals.html", **await access_view.overview(db))}
 
 
 @router.get("/ui/live", response_class=JSONResponse, dependencies=[Depends(auth.require_admin)])
@@ -326,9 +333,75 @@ async def _until_closed(ws: WebSocket) -> None:
 
 @router.get("/ui/requests", response_class=HTMLResponse, dependencies=[Depends(auth.require_admin)])
 async def requests_list(request: Request):
+    return await approvals_page(request, tab="history")
+
+
+@router.get("/ui/approvals", response_class=HTMLResponse, dependencies=[Depends(auth.require_admin)])
+async def approvals_page(request: Request, tab: str = "pending", agent: str = "", resource: str = "",
+                         outcome: str = "", start: str = "", end: str = "", page: int = 1):
+    from datetime import UTC, datetime
+    from urllib.parse import urlencode
+
+    tab = tab if tab in ("pending", "active", "history") else "pending"
+    filters = {"tab": tab, "agent": agent, "resource": resource, "outcome": outcome, "start": start, "end": end}
+    error = None
     async with session() as db:
-        rows = (await db.execute(select(AccessRequest).order_by(desc(AccessRequest.created_at)).limit(200))).scalars().all()
-    return render(request, "requests.html", rows=rows)
+        await approvals.expire_stale(db)
+        overview = await access_view.overview(db)
+        agents = list(await db.scalars(select(Agent).order_by(Agent.name)))
+        resources = list(await db.scalars(select(Resource).order_by(Resource.name)))
+        counts = {"pending": await db.scalar(select(func.count()).select_from(AccessRequest).where(
+            AccessRequest.status == "pending")), "active": overview["lease_count"],
+            "history": await db.scalar(select(func.count()).select_from(AccessRequest))}
+        pending_ids = list(await db.scalars(select(AccessRequest.id).where(
+            AccessRequest.status == "pending"))) if tab == "pending" else []
+        query = select(AccessRequest)
+        if tab == "pending":
+            query = query.where(AccessRequest.status == "pending")
+        if agent:
+            query = query.where(AccessRequest.agent_id == agent)
+        selected_resource = next((r for r in resources if r.id == resource), None)
+        if resource:
+            if selected_resource:
+                encoded = cast(AccessRequest.patterns, String)
+                prefix = selected_resource.path_prefix
+                query = query.where(or_(encoded.contains('"' + prefix + '/', autoescape=True),
+                                        encoded.contains('"' + prefix + '"', autoescape=True)))
+            else:
+                error = "Choose an available resource."
+        if outcome in ("pending", "approved", "denied", "expired") and tab == "history":
+            query = query.where(AccessRequest.status == outcome)
+        for value, upper in ((start, False), (end, True)):
+            if value:
+                try:
+                    if len(value) != 10:
+                        raise ValueError
+                    date = datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
+                    query = query.where(AccessRequest.created_at < date + timedelta(days=1)) if upper else query.where(
+                        AccessRequest.created_at >= date)
+                except ValueError:
+                    error = "Use a valid date in YYYY-MM-DD format."
+        total = await db.scalar(select(func.count()).select_from(query.subquery()))
+        pages = max(1, ((total or 0) + 24) // 25)
+        page = min(max(1, page), pages)
+        rows = list(await db.scalars(query.order_by(AccessRequest.created_at.desc(), AccessRequest.id)
+                                    .offset((page - 1) * 25).limit(25)))
+        history = await access_view.history_summaries(db, rows) if tab == "history" else []
+    active_agents = overview["access_agents"]
+    if agent:
+        active_agents = [entry for entry in active_agents if entry["agent"].id == agent]
+    if selected_resource:
+        active_agents = [{**entry, "leases": [lease for lease in entry["leases"]
+                          if selected_resource.name in lease["resources"]]} for entry in active_agents]
+    if error:
+        rows, history, active_agents = [], [], []
+    current_url = "/ui/approvals?" + urlencode({**filters, "page": page})
+    return render(request, "approvals.html", tab=tab, filters=filters, error=error, counts=counts,
+                  agents=agents, resources=resources, rows=rows, history_rows=history,
+                  access_agents=active_agents, pending_ids=pending_ids, page=page, pages=pages, total=total or 0,
+                  previous_url="/ui/approvals?" + urlencode({**filters, "page": page - 1}),
+                  next_url="/ui/approvals?" + urlencode({**filters, "page": page + 1}),
+                  return_to=current_url)
 
 
 @router.get("/ui/requests/{rid}", response_class=HTMLResponse, dependencies=[Depends(auth.require_admin)])
@@ -356,17 +429,19 @@ async def request_detail(request: Request, rid: str):
 
 @router.post("/ui/requests/{rid}/decide", dependencies=[Depends(auth.require_admin)])
 async def request_decide(rid: str, scope: str = Form(...), deny_reason: str = Form(""), ttl_minutes: int = Form(60),
-                         next: str = Form("/ui"), extent: str | None = Form(None)):
-    started = now()
+                         next: str = Form("/ui"), extent: str | None = Form(None),
+                         allow_scope: str = Form("")):
+    if scope == "allow":
+        scope = allow_scope
     async with session() as db:
         try:
-            req = await approvals.decide(db, rid, scope, via="ui", deny_reason=deny_reason,
-                                         ttl_s=ttl_minutes * 60, extent=extent)
+            req, applied = await approvals.decide_with_outcome(
+                db, rid, scope, via="ui", deny_reason=deny_reason, ttl_s=ttl_minutes * 60, extent=extent)
         except (LookupError, ValueError) as e:
             return redirect(next, str(e))
     if req.status == "expired":
         return redirect(next, f"Request {req.id} expired before it was decided; nothing was granted.")
-    if req.decided_at is None or req.decided_at < started:
+    if not applied:
         return redirect(next, f"Request {req.id} was already {req.status} ({approvals.decision_label(req)}) "
                               f"via {req.decided_via}; this choice was not applied.")
     return redirect(next, f"Request {req.id}: {req.status} ({approvals.decision_label(req)}).")
@@ -383,7 +458,11 @@ async def decision_page(request: Request, token: str):
         req = await db.get(AccessRequest, rid)
     if req is None:
         return render(request, "decision.html", error="No such request.")
-    return render(request, "decision.html", req=req, scope=scope, token=token)
+    # The signed path shortcut approves the pattern, not the displayed file digest.
+    return render(request, "decision.html", req=req, scope=scope, token=token,
+                  scope_labels={**approvals.SCOPE_LABELS, "path15": "Allow any contents at this path for 15 minutes"},
+                  binds_exactly=lambda detail: scope != "path15" and binds_exactly(detail),
+                  unavailable=scope not in approvals.offered_scopes(req))
 
 
 @router.post("/d/{token}")
@@ -394,27 +473,16 @@ async def decision_submit(request: Request, token: str, deny_reason: str = Form(
     rid, scope = parsed
     async with session() as db:
         try:
-            req = await approvals.decide(db, rid, scope, via="link", deny_reason=deny_reason)
+            req, applied = await approvals.decide_with_outcome(db, rid, scope, via="link", deny_reason=deny_reason)
         except (LookupError, ValueError) as e:
             return render(request, "decision.html", error=str(e))
-    return render(request, "decision.html", req=req, scope=scope, done=True)
+    return render(request, "decision.html", req=req, scope=scope, done=True, already_decided=not applied)
 
 
 # ---- grants & policies --------------------------------------------------------------------------
 @router.get("/ui/grants", response_class=HTMLResponse, dependencies=[Depends(auth.require_admin)])
 async def grants_list(request: Request, show: str = ""):
-    history = show == "all"
-    async with session() as db:
-        q = select(Grant).order_by(desc(Grant.created_at))
-        live = q.where(Grant.revoked_at.is_(None), or_(Grant.expires_at.is_(None), Grant.expires_at > now()))
-        rows = (await db.execute(q.limit(500) if history else live)).scalars().all()
-        agents = {a.id: a for a in (await db.execute(select(Agent))).scalars().all()}
-        ids = {g.request_id for g in rows if g.request_id}
-        requests = {r.id: r for r in (await db.execute(select(AccessRequest).where(
-            AccessRequest.id.in_(ids)))).scalars().all()} if ids else {}
-    groups = access_view.grant_groups(rows, agents, requests, now(), include_inactive=history)
-    return render(request, "grants.html", groups=groups, history=history,
-                  active_total=sum(a["active"] for a in groups))
+    return await approvals_page(request, tab="history" if show == "all" else "active")
 
 
 @router.post("/ui/grants/{gid}/revoke", dependencies=[Depends(auth.require_admin)])
@@ -429,8 +497,37 @@ async def grant_revoke(gid: str, next: str = Form("/ui/grants")):
 async def request_revoke(rid: str, next: str = Form("/ui")):
     async with session() as db:
         count = await approvals.revoke_request_grants(db, rid)
-    return redirect(next, f"Revoked {count} grants from this approval. Other permissions may still allow access. "
-                          "Running operations are not stopped.")
+        req = await db.get(AccessRequest, rid)
+        result = await _remaining_request_access(db, req) if req else ""
+    revoked = "No active grants to revoke."
+    if count:
+        revoked = f"Revoked {count} active grant{'s' if count != 1 else ''}."
+    return redirect(next, f"{revoked} {result} Running operations continue.")
+
+
+async def _remaining_request_access(db, req):
+    from .. import policy
+
+    # operations() strips hazards for grant binding. Policy needs each operation's own flags.
+    checks = [(item["patterns"], item["operation"]) for item in (req.detail or {}).get("operations", [])]
+    if not checks:
+        op = operation_detail(req.detail)
+        if hazards := hazards_of(req.detail):
+            op["hazards"] = hazards
+        checks = [(req.patterns, op or None)]
+    # Requests record only the permissions missing at the time, not every prerequisite.
+    # matched reports each permission independently, even when the whole check fails.
+    remaining = []
+    for patterns, op in checks:
+        verdict = await policy.evaluate(db, req.agent, req.session_id, patterns, operation=op, consume=False)
+        remaining.extend(pattern in verdict.matched for pattern in patterns)
+    if not remaining:
+        return "No requested permissions were recorded."
+    if all(remaining):
+        return "All requested permissions are still allowed."
+    if any(remaining):
+        return "Some requested permissions are still allowed."
+    return "None of the requested permissions are currently allowed."
 
 
 @router.post("/ui/grants/revoke-all", dependencies=[Depends(auth.require_admin)])
@@ -440,10 +537,16 @@ async def grants_revoke_all(agent_id: str = Form(""), next: str = Form("/ui/gran
         if agent_id:
             q = q.where(Grant.agent_id == agent_id)
         n = 0
+        decisions = set()
+        at = now()
         for g in (await db.execute(q)).scalars().all():
+            if not g.is_active(at, g.session_id):
+                continue
+            decisions.add((g.agent_id, g.request_id or g.id))
             await approvals.revoke_grant(db, g.id)
             n += 1
-    return redirect(next, f"Revoked {n} grants. Standing rules and open defaults remain. Running operations continue.")
+    return redirect(next, f"Revoked {len(decisions)} active approvals ({n} permission scopes). "
+                          "Standing rules and open defaults remain. Running operations continue.")
 
 
 @router.get("/ui/policies", response_class=HTMLResponse, dependencies=[Depends(auth.require_admin)])
@@ -500,17 +603,18 @@ async def policy_delete(pid: str):
 async def access_page(request: Request, resource: str = "", agent: str = "", scope: str | None = None,
                       refresh: str = ""):
     async with session() as db:
-        resources = (await db.execute(select(Resource).where(Resource.kind.in_(("mcp", "llm")))
+        resources = (await db.execute(select(Resource).where(Resource.kind.in_(("ssh", "mcp", "llm")))
                                       .order_by(Resource.kind, Resource.name))).scalars().all()
         agents = (await db.execute(select(Agent).order_by(Agent.name))).scalars().all()
     res = next((r for r in resources if r.id == resource), resources[0] if resources else None)
     ag = next((a for a in agents if a.id == agent), None)
     ctx: dict[str, Any] = {"resources": resources, "agents": agents, "res": res, "ag": ag, "groups": {},
-                           "error": None, "scope": "", "drift": None}
+                           "error": None, "scope": "", "drift": None, "policy_snapshot": ""}
     if res is None:
         return render(request, "access.html", **ctx)
     try:
-        rows, scope_text = await _access_rows(res, ag.id if ag else None, scope, force=bool(refresh))
+        rows, scope_text, ctx["policy_snapshot"] = await _access_rows(
+            res, ag.id if ag else None, scope, force=bool(refresh))
     except ValueError as e:
         rows, scope_text, ctx["error"] = [], scope or "", str(e)
     except Exception as e:  # noqa: BLE001
@@ -528,12 +632,18 @@ async def _access_rows(res: Resource, agent_id: str | None, scope: str | None, *
     async with session() as db:
         policies = (await db.execute(select(Policy).where(
             (Policy.agent_id == agent_id) | Policy.agent_id.is_(None)))).scalars().all()
+        agent = await db.get(Agent, agent_id) if agent_id else None
     if res.kind == "llm":
-        return tool_access.llm_rows(res, llm.model_paths(res), policies, agent_id), ""
-    scope_text = res.config.get("access_scope", "") if scope is None else scope
-    parsed = tool_access.parse_scope(scope_text, res.config.get("arg_keys") or [])
-    tools = await mcp_proxy.list_tools(res.name, res.config, force=force)
-    return tool_access.mcp_rows(res, tools, policies, agent_id, parsed), scope_text
+        rows, scope_text = tool_access.llm_rows(res, llm.model_paths(res), policies, agent_id), ""
+    elif res.kind == "ssh":
+        rows, scope_text = tool_access.ssh_rows(res, policies, agent_id), ""
+    else:
+        scope_text = res.config.get("access_scope", "") if scope is None else scope
+        parsed = tool_access.parse_scope(scope_text, res.config.get("arg_keys") or [])
+        tools = await mcp_proxy.list_tools(res.name, res.config, force=force)
+        rows = tool_access.mcp_rows(res, tools, policies, agent_id, parsed)
+    tool_access.standing_outcomes(rows, res, policies, agent)
+    return rows, scope_text, tool_access.policy_snapshot(res, policies, agent, scope_text, rows=rows)
 
 
 @router.post("/ui/access", dependencies=[Depends(auth.require_admin)])
@@ -547,22 +657,32 @@ async def access_save(request: Request):
     if res is None or (aid and ag is None):
         return redirect("/ui/access", "No such resource or agent.")
     try:
-        rows, _ = await _access_rows(res, ag.id if ag else None, scope)
+        rows, scope, _ = await _access_rows(res, ag.id if ag else None, scope)
     except ValueError as e:
         return redirect(back, f"Not saved: {e}")
     except Exception as e:  # noqa: BLE001
         return redirect(back, f"Not saved; could not list upstream tools: {mcp_proxy.describe(e)}")
     wanted = {k[2:]: str(v) for k, v in form.items() if k.startswith("s:")}
     async with session() as db:
-        policies = (await db.execute(select(Policy).where(
-            (Policy.agent_id == (ag.id if ag else None)) if ag else Policy.agent_id.is_(None)))).scalars().all()
+        await tool_access.lock_policy_writes(db)
+        fresh = await db.get(Resource, rid, populate_existing=True, with_for_update=True)
+        ag = await db.get(Agent, aid, populate_existing=True, with_for_update=True) if aid else None
+        if fresh is None or (aid and ag is None):
+            return redirect("/ui/access", "No such resource or agent. Nothing was saved.")
+        applicable = list(await db.scalars(select(Policy).where(
+            (Policy.agent_id == aid) | Policy.agent_id.is_(None))))
+        expected = str(form.get("policy_snapshot", ""))
+        if not expected or expected != tool_access.policy_snapshot(fresh, applicable, ag, scope, rows=rows):
+            return redirect(back, "Access changed since this form was opened. Nothing was saved; review the current settings before saving again.")
+        policies = [p for p in applicable if p.agent_id == (ag.id if ag else None)]
+        for row in rows:
+            row.state = tool_access.state_of(policies, row.pattern, ag.id if ag else None)
         change = tool_access.plan(rows, wanted, policies, ag.id if ag else None)
         for p in change.delete:
             await db.delete(p)
         for pattern, effect in change.add:
             db.add(Policy(agent_id=ag.id if ag else None, pattern=pattern, effect=effect, created_by="ui",
                           note="access page"))
-        fresh = await db.get(Resource, res.id)
         if fresh.kind == "mcp" and fresh.config.get("access_scope", "") != scope:
             fresh.config = {**fresh.config, "access_scope": scope}
         await db.commit()
@@ -633,6 +753,8 @@ async def agent_action(aid: str, action: str, next: str = Form("/ui/agents")):
             from ..tasks import lock
 
             await lock(db)
+            if await db.scalar(select(ProjectMailbox.address).where(ProjectMailbox.agent_id == aid).limit(1)):
+                return redirect(next, "This agent owns a project mailbox. Disable it or retire its mailboxes first.")
             if await db.scalar(select(Task.id).where(Task.assignee_agent_id == aid).limit(1)):
                 return redirect(next, "Reassign this agent's tasks before deleting it, or disable it to retain its work history.")
         a = await db.get(Agent, aid)
@@ -702,17 +824,24 @@ async def resource_new(request: Request, kind: str = "", adapter: str = "", inte
         ssh_hosts = list(await db.scalars(select(Resource).where(Resource.kind == "ssh").order_by(Resource.name)))
         ssh_hosts = [r for r in ssh_hosts if r.config.get("host") and r.config.get("key_path")]
     return render(request, "resource_form.html", res=None, kind=kind, keys_dir=settings.keys_dir,
+                  email_providers=email_providers.PROVIDERS,
                   preset=preset, ssh_hosts=ssh_hosts,
                   oauth_callback=settings.public_url.rstrip("/") + mcp_oauth.CALLBACK_PATH,
                   inventory_bundles=inventory_mcp.DEFAULT_BUNDLES,
                   connector=homelab.CONNECTORS.get(adapter),
-                  adapter=adapter if kind == "mcp" and adapter in ("omada", "keywright", *homelab.CONNECTORS) else "")
+                  adapter=adapter if kind == "mcp" and adapter in ("email", "omada", "keywright", *homelab.CONNECTORS) else "")
 
 
 @router.get("/ui/resources/{rid}", response_class=HTMLResponse, dependencies=[Depends(auth.require_admin)])
 async def resource_edit(request: Request, rid: str):
     async with session() as db:
         res = await db.get(Resource, rid)
+        mailboxes = []
+        if res and res.config.get("adapter") == "email":
+            mailboxes = (await db.execute(select(ProjectMailbox.address, ProjectMailbox.status,
+                                                  ProjectMailbox.created_at, Agent.name.label("owner"))
+                                         .join(Agent).where(ProjectMailbox.resource_id == rid)
+                                         .order_by(ProjectMailbox.address))).all()
         link = await db.get(inventory.ResourceLink, rid)
         asset = await db.get(inventory.Asset, link.asset_id) if link else None
     if res is None:
@@ -720,6 +849,7 @@ async def resource_edit(request: Request, rid: str):
     if res.config.get("adapter") == "knowledge":
         return redirect("/ui/knowledge?collection=" + res.id)
     return render(request, "resource_form.html", res=res, kind=res.kind, keys_dir=settings.keys_dir,
+                  email_providers=email_providers.PROVIDERS, mailboxes=mailboxes,
                   preset=integrations.for_resource(res),
                   inventory_asset=asset,
                   oauth_callback=settings.public_url.rstrip("/") + mcp_oauth.CALLBACK_PATH,
@@ -757,6 +887,7 @@ async def resource_save(
     adapter: str = Form(""), omada_id: str = Form(""), client_id: str = Form(""),
     client_secret: str = Form(""), verify_tls: str = Form("1"), ca_bundle: str = Form(""),
     api_secret: str = Form(""), token_id: str = Form(""),
+    email_provider: str = Form(""), email_domain: str = Form(""), email_host: str = Form(""),
     auth_type: str = Form("headers"), oauth_client_id: str = Form(""), oauth_client_secret: str = Form(""),
     oauth_scope: str = Form(""), oauth_auth_method: str = Form("none"), oauth_origins: str = Form(""),
     integration: str = Form(""), setup_action: str = Form(""),
@@ -803,7 +934,7 @@ async def resource_save(
             cfg["integration"] = preset.id
         if res.id and (kind != res.kind or adapter != cfg.get("adapter", "")):
             return redirect("/ui/resources", "Create a new resource to change its connection type.")
-        if adapter not in ("", "omada", "keywright", *homelab.CONNECTORS) or (adapter and kind != "mcp"):
+        if adapter not in ("", "email", "omada", "keywright", *homelab.CONNECTORS) or (adapter and kind != "mcp"):
             return redirect("/ui/resources", "Invalid connection type.")
         if kind == "ssh":
             if (cfg.get("cli_setup") and
@@ -872,6 +1003,12 @@ async def resource_save(
                     await mcp_oauth.configure(db, res, cfg, secret=oauth_client_secret.strip())
                 except mcp_oauth.ConnectionError as exc:
                     return redirect(f"/ui/resources/{res.id}" if res.id else "/ui/resources", str(exc))
+            if adapter == "email":
+                try:
+                    email_providers.configure(cfg, email_provider, email_domain, email_host, token_id, api_secret)
+                except ValueError as exc:
+                    return redirect(f"/ui/resources/{res.id}" if res.id else
+                                    "/ui/resources/new?integration=email", f"Not saved: {exc}")
             if adapter == "keywright":
                 cfg.update({"adapter": "keywright"})
                 cfg.pop("url", None)
@@ -980,12 +1117,36 @@ async def resource_probe(rid: str):
     return redirect(f"/ui/resources/{rid}", ("OK: " if ok else "FAILED: ") + msg)
 
 
+@router.post("/ui/resources/{rid}/email/forget", dependencies=[Depends(auth.require_admin)])
+async def forget_mailbox(rid: str, address: str = Form(...), created: str = Form(...),
+                         status: str = Form(""), confirmed: str = Form("")):
+    """Forget only the reviewed local credential. Never issue a provider DELETE."""
+    async with session() as db:
+        row = await db.get(ProjectMailbox, address)
+        if (not row or row.resource_id != rid or row.created_at.isoformat() != created
+                or row.status != status or confirmed != "1"):
+            return redirect(f"/ui/resources/{rid}", "Review the current mailbox and confirm before forgetting it.")
+        if row.status == "unconfirmed" and row.created_at > now() - timedelta(minutes=5):
+            return redirect(f"/ui/resources/{rid}", "Creation may still be in progress. Wait five minutes and verify with the provider.")
+        removed = await db.scalar(delete(ProjectMailbox).where(
+            ProjectMailbox.address == address, ProjectMailbox.resource_id == rid,
+            ProjectMailbox.created_at == row.created_at, ProjectMailbox.status == status)
+            .returning(ProjectMailbox.address))
+        if not removed:
+            return redirect(f"/ui/resources/{rid}", "Mailbox changed. Review it again.")
+        await audit.record(db, tool="email.forget", decision="allow",
+                           detail={"resource_id": rid, "address": address, "via": "ui"})
+    return redirect(f"/ui/resources/{rid}", "Local mailbox credential forgotten. Provider unchanged.")
+
+
 @router.post("/ui/resources/{rid}/delete", dependencies=[Depends(auth.require_admin)])
 async def resource_delete(rid: str):
     async with session() as db:
         res = await db.get(Resource, rid)
         removed = False
         if res:
+            if await db.scalar(select(ProjectMailbox.address).where(ProjectMailbox.resource_id == rid).limit(1)):
+                return redirect(f"/ui/resources/{rid}", "Retire this resource's project mailboxes before deleting it.")
             kp = (res.config or {}).get("key_path") or ""
             if res.kind == "llm":
                 await llm.revoke_for_resource(db, res, via="ui")
@@ -1088,14 +1249,32 @@ def _public_url() -> str:
 
 @router.get("/ui/settings", response_class=HTMLResponse, dependencies=[Depends(auth.require_admin)])
 async def settings_page(request: Request):
+    return await _settings_page(request)
+
+
+def _notification_draft(notif: dict, saved_config: dict) -> dict:
+    # Mask against the snapshot used to resolve "***", not a later read after a probe.
+    # Only newly entered passwords belong in the form returned to the browser.
+    config = dict(notif.get("config") or {})
+    driver = registry.get(notif.get("driver") or "log", registry["log"])
+    for field in driver.fields:
+        value = config.get(field.name)
+        if field.type == "password" and value and value == saved_config.get(field.name):
+            config[field.name] = "***"
+    return {**notif, "config": config, "choices": notif.get("choices") or {}}
+
+
+async def _settings_page(request: Request, *, notif=None, error=None, notice=None):
     async with session() as db:
         general = await get_setting(db, "general", {"public_url": settings.public_url})
-        notif = await get_setting(db, "notifications", {"driver": "log", "config": {}, "buttons": DEFAULT_BUTTONS})
+        if notif is None:
+            saved = await get_setting(db, "notifications", {"driver": "log", "config": {}, "buttons": DEFAULT_BUTTONS})
+            notif = _notification_draft(saved, saved.get("config") or {})
         jev = await semantic.config(db)
         jev_tally = await semantic.shadow_tally(db)
     driver = registry.get(notif.get("driver") or "log", registry["log"])
     return render(request, "settings.html", general=general, notif=notif, drivers=registry, driver=driver,
-                  probe=request.cookies.get("kw_probe"), notifier=manager, default_buttons=DEFAULT_BUTTONS,
+                  error=error, notice=notice, notifier=manager, default_buttons=DEFAULT_BUTTONS,
                   jev=jev, jev_tally=jev_tally, jev_configured=semantic.configured(),
                   jev_trust_selectable=semantic.TRUST_SELECTABLE)
 
@@ -1124,10 +1303,28 @@ async def settings_general(public_url: str = Form(""), outbound_ip: str = Form("
     return redirect("/ui/settings", "Saved.")
 
 
-async def _read_notif_form(request: Request) -> dict[str, Any]:
+_NOTIFICATION_REENTRY = "Re-enter masked credentials for this provider and URL, or reload the saved settings."
+
+
+def _same_notification_url(submitted: str, saved: object) -> bool:
+    # Form values are stripped, but even the path and query can select a different recipient.
+    if not isinstance(saved, str) or submitted != saved.strip():
+        return False
+    try:
+        url = urlsplit(submitted)
+        return bool(url.scheme in ("http", "https") and url.hostname and url.port != 0
+                    and not any(c.isspace() for c in submitted))
+    except ValueError:
+        return False
+
+
+async def _read_notif_form(request: Request) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Return a renderable draft and, only if its credentials resolve safely, usable settings."""
     form = await request.form()
     driver_id = str(form.get("driver") or "log")
-    cls = registry.get(driver_id, registry["log"])
+    cls = registry.get(driver_id)
+    if cls is None:
+        raise ValueError("Choose a notification provider from the list.")
     async with session() as db:
         current = await get_setting(db, "notifications", {})
     old_cfg = (current.get("config") or {}) if current.get("driver") == driver_id else {}
@@ -1138,17 +1335,58 @@ async def _read_notif_form(request: Request) -> dict[str, Any]:
         elif f.type == "checkbox":
             cfg[f.name] = form.get(f.name) == "on"
         else:
-            val = str(form.get(f.name) or "").strip()
-            if f.type == "password" and val == "***":
-                val = old_cfg.get(f.name, "")
-            cfg[f.name] = val
+            cfg[f.name] = str(form.get(f.name) or "").strip()
     buttons = [b for b in form.getlist("buttons") if b in approvals.PHONE_SCOPES] or DEFAULT_BUTTONS
-    return {"driver": driver_id, "config": cfg, "buttons": buttons, "choices": current.get("choices") or {}}
+    choices = (current.get("choices") or {}) if current.get("driver") == driver_id else {}
+    raw_choices = str(form.get("choices") or "")
+    if raw_choices and len(raw_choices) <= 32768:
+        try:
+            posted = json.loads(raw_choices)
+            # These are display labels only, not credentials or access decisions.
+            choices = {f.options_from_probe: [pair for pair in posted.get(f.options_from_probe, [])
+                       if isinstance(pair, list) and len(pair) == 2 and
+                       all(isinstance(v, str) and len(v) <= 500 for v in pair)][:200]
+                       for f in cls.fields if f.options_from_probe}
+        except (ValueError, TypeError, AttributeError):
+            pass
+    resolved = {"driver": driver_id, "config": cfg, "buttons": buttons, "choices": choices}
+    draft = _notification_draft(resolved, old_cfg)
+    masked = [f.name for f in cls.fields if f.type == "password" and cfg[f.name] == "***"]
+    if masked:
+        # A returned draft may predate a provider change. Check every URL against
+        # the same saved snapshot before resolving any password.
+        urls = [f.name for f in cls.fields if f.type == "url"]
+        if not urls or not all(_same_notification_url(cfg[k], old_cfg.get(k)) for k in urls):
+            return draft, None
+        if not all(old_cfg.get(k) for k in masked):
+            return draft, None
+        cfg.update({k: old_cfg[k] for k in masked})
+    return draft, resolved
+
+
+@router.post("/ui/settings/notifications/draft", dependencies=[Depends(auth.require_admin)])
+async def settings_notifications_draft(request: Request):
+    try:
+        draft, cfg = await _read_notif_form(request)
+    except ValueError as exc:
+        return await _settings_page(request, error=str(exc))
+    notice = "Unsaved notification settings."
+    if cfg is None:
+        notice += " " + _NOTIFICATION_REENTRY
+    return await _settings_page(request, notif=draft, notice=notice)
 
 
 @router.post("/ui/settings/notifications", dependencies=[Depends(auth.require_admin)])
 async def settings_notifications(request: Request):
-    cfg = await _read_notif_form(request)
+    try:
+        draft, cfg = await _read_notif_form(request)
+    except ValueError as exc:
+        return await _settings_page(request, error=str(exc))
+    missing = [f.label for f in registry[draft["driver"]].fields if f.required and not draft["config"].get(f.name)]
+    if missing:
+        return await _settings_page(request, notif=draft, error="Complete the required fields: " + ", ".join(missing))
+    if cfg is None:
+        return await _settings_page(request, notif=draft, error=_NOTIFICATION_REENTRY)
     async with session() as db:
         await put_setting(db, "notifications", cfg)
     await manager.reload()
@@ -1157,16 +1395,23 @@ async def settings_notifications(request: Request):
 
 @router.post("/ui/settings/notifications/probe", dependencies=[Depends(auth.require_admin)])
 async def settings_notifications_probe(request: Request):
-    cfg = await _read_notif_form(request)
+    try:
+        draft, cfg = await _read_notif_form(request)
+    except ValueError as exc:
+        return await _settings_page(request, error=str(exc))
+    if cfg is None:
+        return await _settings_page(request, notif=draft, error=_NOTIFICATION_REENTRY)
     cls = registry[cfg["driver"]]
     result = await cls(cfg["config"]).probe()
     if result.ok:
-        cfg["choices"] = {k: [list(x) for x in v] for k, v in result.choices.items()}
-    async with session() as db:
-        await put_setting(db, "notifications", cfg)
-    await manager.reload()
-    resp = redirect("/ui/settings", ("Probe OK: " if result.ok else "Probe failed: ") + result.message)
-    return resp
+        draft["choices"] = {k: [list(x) for x in v] for k, v in result.choices.items()}
+    if cls.probe_checks_connection:
+        message = ("Connection successful. " if result.ok else "Connection failed. ") + result.message
+    else:
+        message = ("Settings valid. " if result.ok else "Check failed. ") + result.message
+    return await _settings_page(request, notif=draft,
+                                notice=message + " Save to activate these settings." if result.ok else None,
+                                error=message if not result.ok else None)
 
 
 @router.post("/ui/settings/notifications/test", dependencies=[Depends(auth.require_admin)])

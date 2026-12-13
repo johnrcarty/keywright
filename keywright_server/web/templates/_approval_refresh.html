@@ -1,0 +1,32 @@
+<script>
+// Read-only approval cards have no draft fields. Replace them by identity while preserving
+// disclosures and focus, including when an approval disappears on another device.
+window.replaceApprovalRegion = function (region, html) {
+  if (!region || typeof html !== 'string') return;
+  function ownerKey(element) {
+    var owner = element.closest('[data-approval], section[aria-label]');
+    return owner ? owner.dataset.approval || owner.getAttribute('aria-label') : '';
+  }
+  function detailKey(detail) {
+    var summary = detail.querySelector('summary');
+    return ownerKey(detail) + ':' + (summary ? summary.textContent.trim() : '');
+  }
+  function controlKey(element) {
+    return [ownerKey(element), element.tagName, element.getAttribute('name'), element.getAttribute('value'),
+      element.getAttribute('href'), element.form && element.form.getAttribute('action'), element.textContent.trim()].join('|');
+  }
+  var opened = Array.from(region.querySelectorAll('details[open]')).map(detailKey);
+  var focused = document.activeElement;
+  var hadFocus = region.contains(focused);
+  var focusKey = hadFocus ? controlKey(focused) : null;
+  region.innerHTML = html;
+  region.querySelectorAll('details').forEach(function (detail) { detail.open = opened.indexOf(detailKey(detail)) !== -1; });
+  if (hadFocus) {
+    var replacement = Array.from(region.querySelectorAll('button, a, summary, input, select')).find(function (element) {
+      return controlKey(element) === focusKey;
+    });
+    if (!replacement) region.setAttribute('tabindex', '-1');
+    (replacement || region).focus({preventScroll: true});
+  }
+};
+</script>

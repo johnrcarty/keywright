@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 
 from .. import __version__, config, session
+from . import hermes
 from .claude_code import LEGACY_HOOK_FILE, mcp_registrations, skill_version
 from .codex import BEGIN, END, codex_home
 from .common import binary_path, claude_dir, find_hooks, read_json
@@ -52,8 +53,12 @@ def integration_checks() -> list[tuple[bool | None, str]]:
         installed = BEGIN in text and END in text and text.index(BEGIN) < text.index(END)
         detail = str(active) if installed else "Keywright instructions missing from the active global file; run `kw setup codex`"
         lines.append(_line(installed, "codex instructions", detail))
-    if not has_claude and not has_codex:
-        lines.append(_line(False, "agent integration", "none; run `kw setup codex` or `kw setup claude-code`"))
+    plugin = hermes.installed()
+    if plugin is not None:
+        lines.append(_line(plugin, "hermes plugin files", "check activation with `hermes plugins show keywright`"
+                           if plugin else "missing or modified; review `kw setup hermes --dry-run`"))
+    if not has_claude and not has_codex and plugin is None:
+        lines.append(_line(False, "agent integration", "none; run `kw setup hermes`, `kw setup codex` or `kw setup claude-code`"))
     regs = mcp_registrations() if has_claude else []
     lines.append(_line(None, "mcp registrations", ", ".join(regs) if regs else "none (CLI only)"))
     return lines

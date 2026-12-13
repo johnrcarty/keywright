@@ -121,6 +121,7 @@ async def handle(db, agent, sid, args):
         if not grant:
             await db.refresh(req)
             return m._error("approval_required" if req.status == "pending" else req.status, request_id=req.id,
+                            expires_at=req.expires_at.isoformat(),
                             stage="awaiting_shopping_approval", notified=await m._notified(db, req.id))
     if action == "start":
         return m._result({"stage": "shopping", "resource": res.name, "expires_at": grant.expires_at.isoformat(),
@@ -230,7 +231,11 @@ async def checkout(db, agent, sid, res, user, args, wait_s):
                      .values(submit_state=state))
     await db.commit()
     if r is None:
-        return out
+        # An SSH failure after reservation cannot rule out a submitted order.
+        return m._result({**out.structured_content, "ssh_stage": out.structured_content.get("stage"),
+                          "stage": state,
+                          "hint": "The order may have been submitted. Check order status. Do not retry."},
+                         is_error=True)
     await audit.record(db, tool="doordash.checkout.timing", decision=state, agent=agent, session_id=sid,
                        detail={"resource": res.name, "gate_ms": gate_ms, "remote_ms": r.duration_ms},
                        duration_ms=int((time.monotonic() - started) * 1000))

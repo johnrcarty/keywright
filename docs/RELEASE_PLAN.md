@@ -1,4 +1,28 @@
-# Keywright 0.0.2 release record
+# Keywright 0.0.3 candidate
+
+Status: release checks in progress. The November validation record covers the initial
+UI candidate only, not the combined release. The v0.0.2 artifacts remain frozen.
+
+Scope: [project email](PROJECT_EMAIL.md), [Hermes Desktop approval cards](../client/README.md#hermes-agent),
+Approvals and Access consolidation, the Knowledge library workflow,
+notification draft/test/save behavior, navigation and form consistency, and
+[task creation without board grants](https://github.com/johnrcarty/keywright/issues/2).
+See [candidate notes](releases/0.0.3.md).
+
+Before publication:
+
+- [x] Complete and record local regression, browser and package checks, including
+      the documented browser limitations in [validation](releases/0.0.3-validation.md).
+- [ ] Pass exact-candidate CI on Python 3.12–3.14 with isolated PostgreSQL/pgvector.
+- [x] Build and verify broker/router images on AMD64 and ARM64, including updated
+      Markdown parser source and license coverage.
+- [x] Review local package contents and confirm private development memory remains
+      excluded. No unresolved private-data or credential matches in the six archives.
+- [ ] Repeat source and artifact privacy review for the frozen release candidate.
+- [ ] Freeze the reviewed candidate and obtain release publication approval.
+- [ ] Publish new 0.0.3 artifacts and verify their exact downloaded bytes.
+
+## Keywright 0.0.2 release record
 
 Status: v0.0.2 published from frozen commit `cc5203bd3bcb8ff710ee0f89980203f3a872a630`.
 The release emphasizes expanded integrations, with DoorDash explicitly marked Beta

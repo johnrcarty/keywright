@@ -125,7 +125,8 @@ def offered_scopes(req: AccessRequest, scopes: tuple[str, ...] = PHONE_SCOPES) -
         return tuple(s for s in scopes if s in ("once", "deny"))
     if blocks(hazard_level(req.detail)):
         scopes = tuple(s for s in scopes if s in HAZARD_SCOPES)
-    if llm_only(list(req.patterns)):
+    # Mixed requests must obey the same timed-lease restriction as pure LLM requests.
+    if any(p.split("/", 1)[0] == "llm" for p in req.patterns):
         scopes = tuple(s for s in scopes if s in LLM_SCOPES)
     scopes = tuple(s for s in scopes if s != "path15" or path_scoped(req.detail))
     return tuple(s for s in scopes if s != "session" or req.session_id)
@@ -250,11 +251,25 @@ async def decide(
     ttl_s: int = 3600,
     extent: str | None = None,
 ) -> AccessRequest:
+    req, _ = await decide_with_outcome(db, request_id, scope, via=via, deny_reason=deny_reason,
+                                       ttl_s=ttl_s, extent=extent)
+    return req
+
+
+async def decide_with_outcome(
+    db: AsyncSession,
+    request_id: str,
+    scope: str,
+    *,
+    via: str,
+    deny_reason: str = "",
+    ttl_s: int = 3600,
+    extent: str | None = None,
+) -> tuple[AccessRequest, bool]:
+    """Return the stored request and whether this call won and committed the conditional decision."""
     if scope not in SCOPES:
         raise ValueError(f"unknown scope {scope!r}")
-    # "This path, 15 min": the listed pattern (host and path) for 15 minutes, whatever the contents.
-    # The one phone button that broadens beyond the exact operation, offered only where the
-    # pattern is as narrow as a file path.
+    # "This path, 15 min" broadens only the file contents, not the path or SSH account.
     path_grant = scope == "path15"
     if path_grant:
         scope = "ttl15"
@@ -273,7 +288,7 @@ async def decide(
     if req is None:
         raise LookupError("no such request")
     if req.status != "pending":
-        return req
+        return req, False
     shopping_session = bool(req.detail.get("shopping_session"))
     if shopping_session or req.detail.get("checkout") or scope == "shopping20":
         if scope not in offered_scopes(req, SCOPES) or via == "jev":
@@ -283,6 +298,8 @@ async def decide(
     if path_grant:
         if not path_scoped(req.detail):
             raise ValueError("Path access is only offered for a single file write")
+        if extent == "exact":
+            raise ValueError("Path access allows any contents. Choose 15 minutes for exact file contents.")
         extent = "patterns"
     extent = extent or ("exact" if binds_exactly(req.detail) else "patterns")
     if extent == "exact" and not binds_exactly(req.detail):
@@ -293,7 +310,8 @@ async def decide(
         if extent != "exact":
             raise ValueError("Flagged as destructive: approval binds to the exact operation shown")
     # One (patterns, constraints) pair per operation; a pattern request is one pair with none.
-    bound = [(pats if pats is not None else list(req.patterns), operation_constraints(op, extent), op)
+    bound = [(pats if pats is not None else list(req.patterns),
+              operation_constraints(op, extent, batched=pats is not None), op)
              for pats, op in operations(req.detail)] or [(list(req.patterns), None, None)]
     if shopping_session:
         target = await db.get(Resource, req.detail["resource_id"])
@@ -312,7 +330,7 @@ async def decide(
         await db.refresh(req)
         _wake(req.id)
         events.publish("request.decided", id=req.id, status=req.status)
-        return req
+        return req, False
 
     if scope not in ("deny", "deny_always"):
         identity = await db.get(Agent, req.agent_id, populate_existing=True)
@@ -342,7 +360,7 @@ async def decide(
     if changed.rowcount != 1:
         await db.rollback()
         await db.refresh(req)
-        return req
+        return req, False
     await db.refresh(req)
     if scope in ("deny", "deny_always"):
         req.status = "denied"
@@ -402,7 +420,7 @@ async def decide(
 
     await manager.request_decided(req)
     events.publish("request.decided", id=req.id, status=req.status, via=via, label=decision_label(req))
-    return req
+    return req, True
 
 
 def _wake(request_id: str) -> None:
@@ -447,6 +465,7 @@ async def revoke_request_grants(db: AsyncSession, request_id: str) -> int:
     grants = (await db.execute(select(Grant).where(
         Grant.request_id == request_id, Grant.revoked_at.is_(None)))).scalars().all()
     at = now()
+    grants = [g for g in grants if g.is_active(at, g.session_id)]
     for g in grants:
         g.revoked_at = at
         await audit.record(db, tool="grant.revoke", decision="revoked", patterns=[g.pattern],

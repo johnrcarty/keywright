@@ -8,6 +8,6 @@
 <div class="tile-line small mut">{{ proposal.collection.name }} / {{ proposal.document.path }}</div>
 {% if revision.rationale %}<div class="tile-reason small">{{ revision.rationale }}</div>{% endif %}
 </div>
-<div class="tile-quick"><a class="btn p sm" href="/ui/knowledge/proposals/{{ revision.id }}?next=/ui">Review &amp; approve</a>
+<div class="tile-quick"><a class="btn p sm" href="/ui/knowledge/proposals/{{ revision.id }}?next=/ui">Review proposal</a>
 <span class="small mut">{{ revision.kind }} · {{ 'Update' if revision.base_revision else 'New document' }} · Awaiting publication</span></div>
 </article>

@@ -1,6 +1,7 @@
 {% extends "base.html" %}{% set hide_nav = True %}{% block title %}Keywright decision{% endblock %}{% block body %}
 <h1 class="brand">{{ icon('shield') }}Keywright</h1>
 {% if req %}
+{% set expired = req.status == 'expired' or (req.status == 'pending' and req.expires_at and req.expires_at <= now) %}
 <div class="card">
 {% if req.expires_at %}<p><span data-until="{{ req.expires_at.isoformat() }}">Expires {{ req.expires_at }}</span></p>{% endif %}
 {% include "_hazards.html" %}
@@ -8,12 +9,16 @@
 <div style="margin:8px 0">{% include "_patterns.html" %}</div>
 {% for pats, op in operations(req.detail) %}{% with constraints=op %}{% include "_constraints.html" %}{% endwith %}{% endfor %}
 {% if req.reason %}<div>“{{ req.reason }}”</div>{% endif %}
-<div class="small mut" style="margin-top:6px">{{ req.created_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC · status <span class="pill {{ req.status }}">{{ req.status }}</span></div>
+<div class="small mut" style="margin-top:6px">{{ req.created_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC · status <span class="pill {{ 'expired' if expired else req.status }}">{{ 'expired' if expired else req.status }}</span></div>
 </div>
-{% if done %}
-<div class="card"><b>Recorded:</b> {{ scope_labels[scope] }}. You can close this page.</div>
+{% if expired %}
+<div class="card"><b>Expired — nothing approved.</b> This request can no longer be decided.</div>
 {% elif req.status != 'pending' %}
-<div class="card">This request was already <b>{{ req.status }}</b>{% if req.decision_scope %} ({{ decision_label(req) }}){% endif %}.</div>
+<div class="card"><b>{{ 'Already ' if already_decided or not done else 'Recorded: ' }}{{ req.status }}</b>{% if req.decision_scope %} · {{ decision_label(req) }}{% endif %}.
+{% if done and already_decided %}This choice was not applied.{% endif %} You can close this page.
+{% if req.decision_options %}<div class="small mut">{{ 'Exact operation scope' if req.decision_options.extent == 'exact' else 'Listed permission patterns · any matching arguments' }}</div>{% endif %}</div>
+{% elif unavailable %}
+<div class="card">This choice is unavailable for this request. <a href="/ui/requests/{{ req.id }}">Review the available choices</a>.</div>
 {% else %}
 <form method="post" class="card">
 <div>Confirm: <b>{{ scope_labels[scope] }}</b></div>

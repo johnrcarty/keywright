@@ -1,0 +1,26 @@
+{% for entry in access_agents if entry.leases %}
+<section class="card" aria-label="Access for {{ entry.agent.name }}">
+<div class="approval-agent-head"><h2>{{ entry.agent.name }} <span class="pill">{{ entry.leases|length }} approval{{ 's' if entry.leases|length != 1 else '' }}</span></h2>
+<div class="row">{% if not filters or not filters.resource %}<form method="post" action="/ui/grants/revoke-all" onsubmit="return confirm('Revoke all active temporary approvals for this agent? Standing rules and running operations remain.')"><input type="hidden" name="agent_id" value="{{ entry.agent.id }}"><input type="hidden" name="next" value="{{ return_to or '/ui' }}"><button class="btn sm">Revoke all for {{ entry.agent.name }}</button></form>{% endif %}
+<form method="post" action="/ui/agents/{{ entry.agent.id }}/{{ 'enable' if entry.agent.disabled else 'disable' }}"><input type="hidden" name="next" value="{{ return_to or '/ui' }}"><button class="btn sm {{ '' if entry.agent.disabled else 'bad' }}">{{ 'Resume agent' if entry.agent.disabled else 'Suspend agent' }}</button></form></div></div>
+{% if entry.agent.disabled %}<p class="pill locked">Suspended · new operations blocked</p>{% endif %}
+{% for lease in entry.leases %}
+<article class="approval-item" data-approval="{{ lease.request.id if lease.request else lease.grants[0].id }}">
+<div class="approval-target">{{ lease.resources|join(' · ') }}</div>
+<div class="approval-meta"><span>{{ 'Retained approval while suspended' if entry.agent.disabled else 'Active' }}</span><b>{{ lease.remaining }}</b><span>{{ lease.resource_count }} resource{{ '' if lease.resource_count == 1 else 's' }}</span>{% if lease.operation_count %}<span>{{ lease.operation_count }} operation{{ '' if lease.operation_count == 1 else 's' }}</span>{% endif %}<span>{{ lease.label }}</span></div>
+{% if lease.request and lease.request.reason %}<p class="approval-reason">{{ lease.request.reason }}</p>{% endif %}
+{% if lease.operations %}{% for pats, op in lease.operations %}<div class="approval-operation mono">{{ operation_line(op) }}</div>{% endfor %}{% endif %}
+<details class="approval-details"><summary>Permission details{% if lease.scope == 'session' %} · session{% endif %}</summary>
+{% if lease.scope == 'session' %}<div class="small">Session <code>{{ lease.session_id }}</code></div>{% endif %}
+{% for g in lease.grants %}<div><code>{{ g.pattern }}</code></div>{% if g.constraints %}{% with constraints=g.constraints %}{% include "_constraints.html" %}{% endwith %}{% endif %}{% endfor %}</details>
+<div class="approval-actions"><form method="post" action="{% if lease.request %}/ui/requests/{{ lease.request.id }}/revoke{% else %}/ui/grants/{{ lease.grants[0].id }}/revoke{% endif %}"><input type="hidden" name="next" value="{{ return_to or '/ui' }}"><button class="btn sm">Revoke approval{% if lease.resource_count > 1 %} · {{ lease.resource_count }} resources{% endif %}</button></form>
+{% if lease.request %}<a class="btn sm" href="/ui/requests/{{ lease.request.id }}">View activity</a>{% endif %}<a class="small" href="/ui/access?agent={{ entry.agent.id }}">All access</a></div>
+</article>
+{% endfor %}
+{% set approved_targets = entry.targets|selectattr('temporary')|list %}
+{% if approved_targets %}<details class="access-detail"><summary>Target access details · {{ approved_targets|length }}</summary>
+{% for target in approved_targets %}<div class="access-target"><b>{{ target.resource.name }}</b> · {{ target.state }}{% if target.has_restrictions %} <span class="pill deny">Deny rules apply</span>{% endif %}
+<div class="small">{{ target.allows|length }} standing allows · {{ target.denies|length }} denies · <a href="/ui/access?resource={{ target.resource.id }}&amp;agent={{ entry.agent.id }}">Manage access</a></div></div>{% endfor %}
+<p class="small mut">Revocation blocks future calls using this approval. Other access and running operations remain.</p></details>{% endif %}
+</section>
+{% else %}<div class="card mut">No active approvals.</div>{% endfor %}

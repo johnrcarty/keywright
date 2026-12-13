@@ -28,9 +28,11 @@
     "joserfc": "1.7.7",
     "jsonschema": "4.26.0",
     "jsonschema-specifications": "2025.9.1",
+    "markdown-it-py": "4.2.0",
     "markupsafe": "3.0.4",
     "mcp": "2.3.0",
     "mcp-types": "2.3.0",
+    "mdurl": "0.1.2",
     "opentelemetry-api": "1.45.2",
     "pip": "26.2.2",
     "pycparser": "3.12",
@@ -4384,6 +4386,14 @@
       "size": 32855
     },
     {
+      "name": "markdown-it-py",
+      "version": "4.2.0",
+      "sha256": "04a21681d6fbb623de53f6f364d352309d4094dd4194040a10fd51833e418d49",
+      "ecosystem": "pypi",
+      "path": "pypi/markdown_it_py-4.2.0.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/06/ff/7841249c247aa650a76b9ee4bbaeae59370dc8bfd2f6c01f3630c35eb134/markdown_it_py-4.2.0.tar.gz"
+    },
+    {
       "ecosystem": "pypi",
       "name": "MarkupSafe",
       "version": "3.0.4",
@@ -4409,6 +4419,14 @@
       "path": "pypi/mcp_types-2.3.0.tar.gz",
       "sha256": "d1e46549edb35ee19a94940fcee6d1addd7e589ab7ea92dda83f5d84781fc362",
       "size": 65898
+    },
+    {
+      "name": "mdurl",
+      "version": "0.1.2",
+      "sha256": "bb413d29f5eea38f31dd4754dd7377d4465116fb207585f97bf925588687c1ba",
+      "ecosystem": "pypi",
+      "path": "pypi/mdurl-0.1.2.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/d6/54/cfe61301667036ec958cb99bd3efefba235e65cdeb9c84d24a8293ba1d90/mdurl-0.1.2.tar.gz"
     },
     {
       "ecosystem": "pypi",
@@ -4664,5 +4682,5 @@
       "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
     }
   ],
-  "supplemental_notice_sha256": "91c44e78a918189f1aa62f362685619dfe1bfb6cc6b9773a85f1ba8a95c5e748"
+  "supplemental_notice_sha256": "1df918c378e8082d07b5da39b1485efb593c591644dd5cd14ed6e38a85f6dc50"
 }

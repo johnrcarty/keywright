@@ -419,19 +419,43 @@ async def test_path_grant_is_offered_only_for_a_single_file_write(db, agent, tar
     assert run_req.status == "pending"
 
 
-async def test_path_grant_from_the_phone_covers_new_contents_at_that_path_for_15_minutes(
-        db, agent, target, log_notifier):
+@pytest.mark.parametrize("scope", ["path15", "ttl15"])
+async def test_path_grant_only_covers_writes_to_the_approved_file(db, agent, target, log_notifier, scope):
+    from keywright_server.mcp_server import _get_operation, _run_operation
+
     required, detail, _ = put_operation(target, content="echo v1")
     req = await approvals.create(db, agent, None, required, "iterating on a probe", detail)
-    await log_notifier.on_decision_token(approvals.notification_action(req.id, "path15"))
+    if scope == "path15":
+        await log_notifier.on_decision_token(approvals.notification_action(req.id, scope))
+    else:
+        await approvals.decide(db, req.id, scope, via="ui", extent="patterns")
     await db.refresh(req)
     assert req.status == "approved" and req.decision_scope == "ttl"
     assert req.decision_options == {"extent": "patterns", "ttl_s": 900}
     grants = (await db.execute(select(Grant).where(Grant.request_id == req.id))).scalars().all()
     assert sorted(g.pattern for g in grants) == sorted(required)
     assert all("sha256" not in (g.constraints or {}) for g in grants)
-    # a revised script at the same path passes; the same contents elsewhere do not
+    _, revised, _ = put_operation(target, content="echo a longer revision")
+    verdict = await policy.evaluate(db, agent, None, required, operation=revised)
+    assert verdict.allowed
+    assert verdict.bound == dict.fromkeys(required, "Write any contents at /tmp/probe.sh")
+    # Neither the put pattern nor the separate alternate-account permission can be reused.
+    for patterns, op in (
+        put_operation(target, path="/tmp/probe.sh/child")[:2],
+        put_operation(target, path="/tmp/other.sh")[:2],
+        _get_operation(target, detail["path"], detail["user"]),
+        _run_operation(target, "ls", detail["user"]),
+        (required, {**revised, "resource_id": "replacement"}),
+        (required, {**revised, "user": "deploy"}),
+    ):
+        assert (await policy.evaluate(db, agent, None, patterns, operation=op)).missing == patterns
+
+
+async def test_once_by_path_is_not_exact_approval_for_a_flagged_write(db, agent, target):
+    required, detail, _ = put_operation(target)
+    req = await approvals.create(db, agent, None, required, "probe", detail, notify=False)
+    await approvals.decide(db, req.id, "once", via="ui", extent="patterns")
     _, revised, _ = put_operation(target, content="echo v2")
+    flagged = {**revised, "hazards": [{"severity": "high", "reason": "new hazard"}]}
+    assert (await policy.evaluate(db, agent, None, required, operation=flagged)).missing == required
     assert (await policy.evaluate(db, agent, None, required, operation=revised)).allowed
-    other_required, other, _ = put_operation(target, path="/tmp/other.sh", content="echo v1")
-    assert not (await policy.evaluate(db, agent, None, other_required, operation=other)).allowed

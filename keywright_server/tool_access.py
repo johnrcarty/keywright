@@ -3,12 +3,12 @@ and what changed upstream since the owner last looked.
 
 Rows are built from the live tool list (or a gateway's models). Each row has one rule path, the
 tool's path narrowed by an optional scope such as `account_name=agents` where the tool takes that
-argument, and a state per agent: allow, ask (no rule; the resource default decides) or deny.
+argument, and a state per agent: allow, use default (no exact rule) or deny.
 Saving writes only the difference, as ordinary standing rules, and touches no rule it did not
 make the exact shape of: qualified or constrained rules made elsewhere are shown, not edited.
 
 The watch keeps a fingerprint per tool (its input schema and annotations) in the resource
-config. A new tool is harmless on its own (no rule covers it, so it asks); a changed one can
+config. New tools inherit existing rules and the resource default; a changed tool can
 matter: an argument added to an allowed tool is not qualified by any argument key the owner set,
 so it passes on the tool's rule until the owner looks. Drift is recorded and shown, never acted on.
 """
@@ -21,12 +21,41 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from keywright.patterns import matches, qualifier
+from keywright.patterns import covers, matches, overlaps, qualifier
 
 from . import bundles
+from .access import operation_matches, target_of
 
 GROUPS = ("read-only", "write", "destructive", "gone")
 STATES = ("allow", "ask", "deny")
+
+
+async def lock_policy_writes(db) -> None:
+    """Serialize a read/compare/write form save with other policy writers."""
+    from sqlalchemy import text
+
+    if db.bind.dialect.name == "sqlite":
+        await db.execute(text("BEGIN IMMEDIATE"))
+    else:
+        # Unlike an advisory lock, this also excludes existing rule writers that do not
+        # participate in this form workflow. Read-only access checks remain unblocked.
+        await db.execute(text("LOCK TABLE policies IN SHARE ROW EXCLUSIVE MODE"))
+
+
+def policy_snapshot(res, policies, agent=None, scope: str = "", *, rows=None) -> str:
+    """Fingerprint the standing access and scope a form actually displayed; never credentials."""
+    aid = agent.id if agent else None
+    relevant = [{"id": getattr(p, "id", None), "agent": p.agent_id, "pattern": p.pattern,
+                 "effect": p.effect, "constraints": p.constraints or {}}
+                for p in policies if p.agent_id in (None, aid)
+                and overlaps(p.pattern, res.path_prefix + "/**")]
+    relevant.sort(key=lambda p: json.dumps(p, sort_keys=True, separators=(",", ":")))
+    payload = {"resource": res.id, "kind": res.kind, "name": res.name, "default": res.default_mode,
+               "target": target_of(res), "agent": aid, "disabled": bool(agent and agent.disabled),
+               "scope": scope, "saved_scope": res.config.get("access_scope", ""),
+               "argument_keys": res.config.get("arg_keys") or [], "policies": relevant,
+               "rows": sorted((row.name, row.pattern) for row in rows) if rows is not None else None}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 # ---- tools -------------------------------------------------------------------------------------
@@ -125,6 +154,10 @@ class Row:
     covered_by: list[str] = field(default_factory=list)  # broader rules that already decide this row
     flag: str | None = None               # new | changed | gone
     new_args: list[str] = field(default_factory=list)
+    outcome: str = ""
+    outcome_class: str = ""
+    source: str = ""
+    source_url: str = ""
 
 
 def scoped(base: str, scope: tuple[str, str] | None, tool: Any | None) -> str:
@@ -171,7 +204,7 @@ def mcp_rows(res: Any, tools: list[Any], policies: list[Any], agent_id: str | No
                          (t.description or "").strip().splitlines()[0][:160] if t.description else "",
                          flag="new" if seen and t.name not in seen else "changed" if t.name in changed else None,
                          new_args=(changed.get(t.name) or {}).get("new_args") or []))
-    # Rules on tools the server no longer offers: one row per rule, on its exact path, so Ask
+    # Rules on tools the server no longer offers: one row per rule, on its exact path, so Use default
     # removes it whatever its shape.
     live = {t.name for t in tools}
     prefix = f"mcp/{res.name}/tools/"
@@ -186,6 +219,80 @@ def mcp_rows(res: Any, tools: list[Any], policies: list[Any], agent_id: str | No
 
 def llm_rows(res: Any, model_paths: dict[str, str], policies: list[Any], agent_id: str | None) -> list[Row]:
     return [_row(m, "models", path, path, policies, agent_id, "") for m, path in model_paths.items()]
+
+
+def ssh_rows(res: Any, policies: list[Any], agent_id: str | None) -> list[Row]:
+    """Host operations plus existing narrower rules, without contacting the host."""
+    prefix = f"ssh/{res.name}/"
+    actions = [("Run commands", "exec", "All commands on this host, including shell scripts."),
+               ("Read files", "get", "Read files at any path on this host."),
+               ("Write files", "put", "Write files at any path on this host.")]
+    rows = [_row(name, "host operations", prefix + path, prefix + path, policies, agent_id, description)
+            for name, path, description in actions]
+    action_paths = {r.pattern for r in rows}
+    narrower = sorted({p.pattern for p in policies if p.agent_id in (agent_id, None)
+                       and not p.constraints and p.pattern.startswith(prefix) and p.pattern not in action_paths})
+    rows.extend(_row(path[len(prefix):], "specific permissions", path, path, policies, agent_id, "")
+                for path in narrower)
+    return rows
+
+
+def standing_outcomes(rows: list[Row], res: Any, policies: list[Any], agent: Any | None = None) -> None:
+    """Explain standing rules, never claiming to simulate a call or a temporary approval.
+
+    A row is a family of operations. Narrower paths and operation constraints can change its
+    outcome, so report that dependency instead of evaluating an invented command or arguments.
+    """
+    applicable = [p for p in policies if p.agent_id is None or (agent and p.agent_id == agent.id)]
+    target = target_of(res)
+    for row in rows:
+        if agent and agent.disabled:
+            row.outcome, row.outcome_class = "Blocked", "deny"
+            row.source, row.source_url = "Agent disabled", "/ui/agents"
+            continue
+        # A scoped MCP call may require multiple independent argument paths. Rules on another
+        # argument of the same tool can still decide the call, even if that path is disjoint.
+        base = row.pattern.split("/")
+        family = "/".join(base[:4]) if res.kind == "mcp" else row.pattern
+        relevant = [p for p in applicable if overlaps(p.pattern, family)]
+        unconditional, conditional = [], []
+        for p in relevant:
+            constraints = p.constraints or {}
+            target_constraints = {k: v for k, v in constraints.items() if k in target}
+            if not operation_matches(target_constraints, target):
+                continue
+            if covers(p.pattern, row.pattern) and not any(k not in target for k in constraints):
+                unconditional.append(p)
+            else:
+                conditional.append(p)
+        deny = next((p for p in unconditional if p.effect == "deny"), None)
+        allow = next((p for p in unconditional if p.effect == "allow"), None)
+        deciding = deny or allow
+        if deny:
+            row.outcome, row.outcome_class = "Blocked", "deny"
+        else:
+            row.outcome, row.outcome_class = ("Allowed", "allow") if allow or res.default_mode == "open" else (
+                ("Blocked", "deny") if res.default_mode == "locked" else ("Approval required", "pending"))
+            changes_outcome = [p for p in conditional if
+                               (p.effect == "deny" and row.outcome != "Blocked") or
+                               (p.effect == "allow" and row.outcome != "Allowed")]
+            if changes_outcome:
+                row.outcome, row.outcome_class = "Depends on operation", "pending"
+                row.source, row.source_url = "Conditional rules", "/ui/policies"
+                continue
+            if (res.kind == "mcp" and len(base) > 4 and len(res.config.get("arg_keys") or []) > 1
+                    and row.outcome == "Allowed" and res.default_mode != "open"
+                    and not any(p.effect == "allow" and covers(p.pattern, family) for p in unconditional)):
+                row.outcome, row.outcome_class = "Depends on operation", "pending"
+                row.source, row.source_url = "Additional argument paths", f"/ui/resources/{res.id}"
+                continue
+        if deciding:
+            who = "Every-agent" if deciding.agent_id is None else "Agent"
+            row.source = f"{who} {deciding.effect} rule: {deciding.pattern}"
+            pid = getattr(deciding, "id", None)
+            row.source_url = "/ui/policies" + (f"#rule-{pid}" if pid else "")
+        else:
+            row.source, row.source_url = f"Resource default: {res.default_mode}", f"/ui/resources/{res.id}"
 
 
 def _row(name, group, pattern, base, policies, agent_id, description, flag=None, new_args=None) -> Row:

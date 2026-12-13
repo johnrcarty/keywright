@@ -12,6 +12,7 @@
 @media(max-width:600px){.agent-actions{flex-direction:column;gap:4px}.agent-actions .btn{width:100%;min-height:40px}.agent-item{padding:10px 0;gap:10px}}
 </style>
 <h1>Agents <span class="small mut">{{ rows|length }}</span></h1>
+{% include "_access_nav.html" %}
 <p class="page-intro">Manage agent access and connect your MCP clients.</p>
 {% if new_token %}
 <div class="card token">
