@@ -202,7 +202,7 @@ async def test_repeated_unterminated_private_keys_are_bounded():
     assert report["gaps"] == ["incomplete_private_key"]
 
 
-async def test_overlapping_short_credentials_do_not_expand_replacement_markers():
+async def test_overlapping_short_credentials_do_not_expand_replacement_markers(monkeypatch):
     known = ["D", "E", "R", "A", "C", "T", "[", "]", "DE"]
     assert inspection.Scan().text("D E DE", known) == "[REDACTED] [REDACTED] [REDACTED]"
     config = {"result_inspection": "redact", "headers": {f"X-{i}": value for i, value in enumerate(known)}}
@@ -210,6 +210,10 @@ async def test_overlapping_short_credentials_do_not_expand_replacement_markers()
     # A one-character credential also matches protocol keys (isError/resultType);
     # the gateway must withhold rather than rename those keys.
     assert out.is_error and report["delivery"] == "withheld" and "sensitive_key" in report["gaps"]
+    # Isolate the match budget from scheduling delays on busy runners. The time
+    # limit is exercised separately in test_limits_and_failures_are_explicit_and_never_echo_content.
+    monkeypatch.setattr(inspection, "SCAN_SECONDS", 5)
+    monkeypatch.setattr(inspection, "WAIT_SECONDS", 6)
     out, report = await inspection.inspect(result("D " * 12000), config)
     assert out.is_error and report["delivery"] == "withheld" and report["gaps"] == ["match_limit"]
 

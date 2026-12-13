@@ -18,9 +18,11 @@ Review, Done. Task IDs survive owner-authorized board moves. The move control
 shows the destination audience before confirmation. An assigned agent must have
 read access to the destination; reassign first if necessary.
 
-All tasks includes General. Done and archived work are hidden by default. Use the
-filters to include them or select a board, assignee, priority, status, or title
-search. Lists return at most 100 tasks per request; the UI shows page totals and
+All tasks includes General. All tasks and Needs you default to List; a selected
+board defaults to Board view. Project selection, title search, and the view switch
+stay visible. Open **More filters** for assignee, priority, status, source, and
+completed or archived work. Done and archived work are hidden by default.
+Lists return at most 100 tasks per request; the UI shows page totals and
 pagination. Column counts describe the current page, not the whole database.
 Project boards retain manual card order. All tasks sorts by priority, due date
 (with undated tasks last), and stable task ID. Needs you prioritizes Review and
@@ -33,15 +35,28 @@ navigation. Live events offer a refresh without replacing an active edit or drag
 
 The owner is the stable installation principal `owner`, not an expiring admin
 session. Authorized admin sessions act for that principal. Configure its display
-name from Work. Creator attribution is separate from the next-action assignee.
+name from the settings disclosure in Work. Project creation, board access, and
+archiving are grouped there as well. Creator attribution is separate from the
+next-action assignee.
 
 ## Agent access and CLI
 
-Choose a board and expand **Board access** to grant individual agents Read and/or
-Write. General requires its own explicit grant. An existing infrastructure rule,
-open SSH resource, or assignment does not grant board access. Disabling an agent
-or revoking its board grant removes access. Aggregate results and counts are
-filtered by board permissions before pagination.
+Every authenticated, enabled agent can create a Backlog or Ready task on any
+active project board, with no board grant or approval request. Omit both board and
+project to use the permanent General board (`kw`). Assign `owner` to place the task
+in **Needs you** and send it through the existing notification workflow. The
+authenticated agent remains recorded as the creator.
+
+Use `kw work destinations` to discover active destination names and IDs without
+reading their contents. Creation and destination discovery grant no permission to
+read, edit, comment on, or claim tasks, or access repositories, locations, hosts, or
+credentials. Choose a board, open its settings disclosure, then **Board access** to
+grant individual agents Read and/or Write for those board operations. General requires its own explicit
+read/write grant. An existing infrastructure rule, open SSH resource, assignment,
+or task creation does not grant board access. Disabling an agent blocks every Work
+operation. Revoking a board grant removes content access; creating new tasks stays
+available to enabled agents. Aggregate results and counts are filtered by board
+permissions before pagination.
 
 The initial agent interface supports listing boards/tasks, reading details,
 creating Backlog/Ready tasks, updating planning fields, and adding comments. Agents
@@ -53,6 +68,7 @@ from being bypassed by the initial tools.
 
 ```sh
 kw work boards --json
+kw work destinations --json
 kw work list --data '{"assignee":"owner"}' --json
 kw work create --data '{"title":"Review the release checklist","assignee":"owner"}' --json
 kw work get tsk_EXAMPLE --json
@@ -60,10 +76,12 @@ kw work update tsk_EXAMPLE --data '{"expected_version":1,"notes":"Validation pla
 kw work comment tsk_EXAMPLE --data '{"body":"Checked the examples","idempotency_key":"review-1"}' --json
 ```
 
-The corresponding native MCP tools are `work_list_boards`, `work_list_tasks`,
-`work_get_task`, `work_create_task`, `work_update_task`, and `work_comment_task`.
-Identity comes from the token. Unknown actor fields are rejected. Creation without
-board/project context targets General and still checks its write permission.
+The corresponding native MCP tools are `work_list_boards`,
+`work_list_task_destinations`, `work_list_tasks`, `work_get_task`,
+`work_create_task`, `work_update_task`, and `work_comment_task`. Identity comes from
+the token. Unknown actor fields are rejected. Invalid or archived destinations
+must be corrected before creation; Keywright never silently redirects a supplied
+destination to General.
 
 Updates require `expected_version`; conflicting updates return `stale_version`
 with the current version when available. Comments use an idempotency key scoped
@@ -71,10 +89,13 @@ to task and authenticated actor and do not conflict with workflow changes. Reusi
 a comment key with different content returns a conflict. Creation is not yet
 idempotent: inspect current state before retrying an uncertain create response.
 
-Admin JSON task endpoints are `GET/POST /api/work/tasks` and
-`GET/PATCH /api/work/tasks/{id}`. They require the existing authenticated admin
-session and same-origin protection for mutations. The browser, API, MCP, and CLI
-use the same task domain service.
+JSON task endpoints are `GET/POST /api/work/tasks` and
+`GET/PATCH /api/work/tasks/{id}`. `POST /api/work/tasks` also accepts an enabled
+agent's `Authorization: Bearer <token>`; it applies the same creation policy and
+retains that agent as creator. Other HTTP Work endpoints require an authenticated
+admin session. Admin-cookie mutations retain same-origin protection. A supplied
+invalid bearer token is rejected even when an admin cookie is present. The
+browser, API, MCP, and CLI use the same task domain service.
 
 ## Notifications and persistence
 

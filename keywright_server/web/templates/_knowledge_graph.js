@@ -120,7 +120,9 @@
   }
   function listDocuments() {
     $('kg-documents').replaceChildren();
-    nodes.filter(matches).forEach(node => {
+    const filtered = nodes.filter(matches);
+    if (!filtered.length && query) $('kg-documents').append(element('li', 'No documents in this graph match your filter.', 'mut'));
+    filtered.forEach(node => {
       const item = element('li'), choose = button(node.title + ' · ' + node.path, () => select(node.id));
       item.append(choose); $('kg-documents').append(item);
     });
@@ -171,10 +173,13 @@
     }
     if (controller) controller.abort(); controller = new AbortController();
     const version = ++loadVersion;
-    const params = new URLSearchParams({collection: $('kg-collection').value, depth: $('kg-depth').value});
+    const collection = $('kg-collection').value;
+    const params = new URLSearchParams({collection, depth: $('kg-depth').value});
     if ($('kg-view').value === 'local') params.set('document', center || selected);
     $('kg-depth').disabled = $('kg-view').value !== 'local';
-    $('kg-rebuild-collection').value = $('kg-collection').value;
+    const settings = $('kg-settings');
+    settings.href = '/ui/knowledge?' + new URLSearchParams(collection ? {collection, tab: 'settings'} : {browse: 'true'});
+    settings.textContent = collection ? 'Collection settings' : 'Choose a collection';
     $('kg-status').textContent = 'Loading published knowledge…';
     try {
       const response = await fetch('/ui/knowledge/graph/data?' + params, {credentials: 'same-origin', signal: controller.signal});
@@ -193,7 +198,7 @@
       $('kg-status').textContent = nodes.length + ' documents · ' + data.edges.length + ' references · ' +
         data.unresolved.length + ' unresolved' + (data.center ? ' · ' + data.depth + '-hop local graph' : '');
       const warnings = [];
-      if (data.unindexed_documents) warnings.push(data.unindexed_documents + ' older documents need their links indexed. Use “Index links in existing documents” below.');
+      if (data.unindexed_documents) warnings.push(data.unindexed_documents + ' older documents need their links indexed. Rebuild document links in collection settings.');
       if (nodes.length && !data.edges.length && !data.unresolved.length && !data.unindexed_documents) warnings.push('No explicit references found. Connect notes with [[wikilinks]], Markdown links, or a plain collection path such as projects/example/overview.md. Shared topics alone do not create links.');
       if (data.truncated) warnings.push('This view is limited. Choose a collection or a local graph to explore further.');
       $('kg-warning').hidden = !warnings.length; $('kg-warning').textContent = warnings.join(' ');

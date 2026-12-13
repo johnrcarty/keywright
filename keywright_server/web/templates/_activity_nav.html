@@ -1,0 +1,5 @@
+<div class="section-tabs" aria-label="Activity views">
+<a href="/ui/audit" {% if request.url.path == '/ui/audit' %}aria-current="page"{% endif %}>Activity</a>
+<a href="/ui/usage" {% if request.url.path == '/ui/usage' %}aria-current="page"{% endif %}>Usage</a>
+<a href="/ui/friction" {% if request.url.path == '/ui/friction' %}aria-current="page"{% endif %}>Approval friction</a>
+</div>

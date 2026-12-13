@@ -23,6 +23,76 @@ async def browser(db, monkeypatch):
         yield client
 
 
+async def test_project_email_setup_and_key_rotation(browser, db):
+    from sqlalchemy import select
+
+    picker = await browser.get("/ui/resources/new?q=mxroute")
+    assert "1 connection available" in picker.text and "integration=email" in picker.text
+    form = await browser.get("/ui/resources/new?integration=email")
+    assert 'name="email_domain"' in form.text and 'name="url"' not in form.text
+    for field in ("email_domain", "email_host", "token_id"):
+        assert f'type="text" name="{field}"' in form.text
+        assert f'for="{field}"' in form.text and f'id="{field}"' in form.text
+    fields = {"kind": "mcp", "name": "Email", "integration": "email", "email_provider": "mxroute",
+              "email_domain": "example.test", "email_host": "mail.example.test", "token_id": "operator",
+              "api_secret": "synthetic:key:material"}
+    for invalid in ({"email_host": "https://other.test"}, {"email_domain": "example.test/path"},
+                    {"api_secret": ""}, {"email_provider": "other"}, {"token_id": "bad\nuser"}):
+        await browser.post("/ui/resources", data={**fields, **invalid})
+        assert await db.scalar(select(Resource)) is None
+    saved = await browser.post("/ui/resources", data=fields)
+    assert saved.status_code == 303
+    res = (await db.scalars(select(Resource))).one()
+    assert res.default_mode == "approval" and res.config["adapter"] == "email"
+    assert fields["api_secret"] not in str(res.config)
+    edit = await browser.get("/ui/resources/" + res.id)
+    original = res.config["sealed_api_key"]
+    assert original not in edit.text and fields["api_secret"] not in edit.text
+    fields.update(rid=res.id, api_secret="")
+    await browser.post("/ui/resources", data={**fields, "email_host": "changed.test"})
+    await browser.post("/ui/resources", data={**fields, "description": "updated"})
+    await db.refresh(res)
+    assert res.description == "updated" and res.config["email_host"] == "mail.example.test"
+    assert res.config["sealed_api_key"] == original
+    await browser.post("/ui/resources", data={**fields, "api_secret": "rotated-fixture"})
+    await db.refresh(res)
+    assert res.config["sealed_api_key"] != original
+
+
+async def test_project_email_retains_credentials_until_admin_forgets_mailbox(browser, db, agent):
+    from keywright_server.models import ProjectMailbox
+
+    res = Resource(kind="mcp", name="Email", config={"adapter": "email", "email_domain": "example.test"})
+    db.add(res)
+    await db.commit()
+    row = ProjectMailbox(resource_id=res.id, agent_id=agent.id, address="project-atlas@example.test",
+                         project="atlas", sealed_password="private-fixture", status="unconfirmed")
+    db.add(row)
+    await db.commit()
+    url = f"/ui/resources/{res.id}"
+    page = (await browser.get(url)).text
+    assert row.address in page and agent.name in page and row.sealed_password not in page
+    for path in (url + "/delete", f"/ui/agents/{agent.id}/delete"):
+        response = await browser.post(path)
+        assert "mailbox" in response.cookies.get("kw_flash", "")
+    form = {"address": row.address, "created": row.created_at.isoformat(), "status": row.status}
+    forget = url + "/email/forget"
+    # A successful inbox check can change the reviewed status without replacing the row.
+    row.status = "ready"
+    await db.commit()
+    await browser.post(forget, data={**form, "confirmed": "1"})
+    current = (await browser.get(url)).text
+    assert row.address in current
+    assert 'name="status" value="unconfirmed"' in page and 'name="status" value="ready"' in current
+    form["status"] = row.status
+    await browser.post(forget, data=form)
+    await browser.post(forget, data={**form, "confirmed": "1", "created": "stale"})
+    await browser.post(forget, data={"address": row.address, "created": form["created"], "confirmed": "1"})
+    assert row.address in (await browser.get(url)).text
+    await browser.post(forget, data={**form, "confirmed": "1"})
+    assert row.address not in (await browser.get(url)).text
+
+
 async def test_picker_search_and_legacy_links(browser):
     picker = await browser.get("/ui/resources/new")
     assert picker.status_code == 200

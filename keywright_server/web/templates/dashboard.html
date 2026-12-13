@@ -1,5 +1,6 @@
-{% extends "base.html" %}{% block title %}Keywright · Dashboard{% endblock %}{% block body %}
-<div class="dashboard-heading"><h1>Dashboard</h1>
+{% extends "base.html" %}{% block title %}Keywright · Home{% endblock %}{% block body %}
+{% include "_approvals_style.html" %}
+<div class="dashboard-heading"><h1>Home</h1>
 <p class="page-intro">Requests that need you and agents with active approvals.</p>
 </div>
 <div class="grid stats">
@@ -16,44 +17,14 @@
 {% include "_live.html" %}
 </div>
 
-<div class="activity-heading"><h2>Active approvals</h2><a href="/ui/grants">View all grants</a></div>
-<p class="small mut">Only agents with temporary approvals are shown. Standing rules and target defaults still apply. <a href="/ui/access">Manage access</a></p>
-{% for entry in access_agents if entry.leases %}
-<section class="card" aria-label="Access for {{ entry.agent.name }}">
-<div class="row access-heading"><div><b>{{ entry.agent.name }}</b> <span class="pill">{{ entry.leases|length }} approval{{ 's' if entry.leases|length != 1 else '' }}</span>{% if entry.agent.disabled %} <span class="pill locked">Suspended · new operations blocked</span>{% endif %}</div>
-<form method="post" action="/ui/agents/{{ entry.agent.id }}/{{ 'enable' if entry.agent.disabled else 'disable' }}">
-<input type="hidden" name="next" value="/ui"><button class="btn sm {{ '' if entry.agent.disabled else 'bad' }}">{{ 'Resume agent' if entry.agent.disabled else 'Suspend agent' }}</button></form></div>
-{% for lease in entry.leases %}
-<div class="access-lease">
-<div class="row access-heading"><div><b>{{ 'Retained approval while suspended' if entry.agent.disabled else 'Temporary access' }}</b> · {{ lease.remaining }}{% if lease.scope == 'session' %} · session <code>{{ lease.session_id }}</code>{% elif lease.scope == 'once' %} · once per listed scope{% endif %}</div>
-<form method="post" action="{% if lease.request %}/ui/requests/{{ lease.request.id }}/revoke{% else %}/ui/grants/{{ lease.grants[0].id }}/revoke{% endif %}"><input type="hidden" name="next" value="/ui"><button class="btn sm">Revoke approval</button></form></div>
-<div class="small">{{ lease.label }}</div>
-{% if lease.constraints %}<details class="access-detail"><summary>Operation constraints</summary>{% with constraints=lease.constraints %}{% include "_constraints.html" %}{% endwith %}</details>{% endif %}
-{% for g in lease.grants %}<div><code>{{ g.pattern }}</code></div>{% endfor %}
-{% if lease.request %}<div class="small mut">{{ lease.request.reason }}</div><a class="small" href="/ui/requests/{{ lease.request.id }}">Approval and activity · {{ lease.request.id }}</a>{% endif %}
-</div>
-{% endfor %}
-{% set approved_targets = entry.targets|selectattr('temporary')|list %}
-{% if approved_targets %}<details class="access-detail"><summary>Target access details · {{ approved_targets|length }}</summary>
-<p class="small mut">Deny rules override approvals. Revoking an approval removes only that permission source. Suspending an agent blocks new operations; running operations continue.</p>
-{% for target in approved_targets %}
-<div class="access-target">
-<div class="row"><b>{{ target.resource.name }}</b><span class="pill">{{ target.resource.kind | upper }}</span><span>{{ target.state }}</span>{% if target.has_restrictions %}<span class="pill deny">Deny rules apply</span>{% endif %}</div>
-<div class="small mut">Default: {{ target.resource.default_mode }} · {{ target.temporary }} temporary permission scopes</div>
-{% if target.allows or target.denies %}<details class="access-detail"><summary>{{ target.allows|length }} standing allows · {{ target.denies|length }} denies</summary>
-{% for p in target.denies + target.allows %}<div class="access-source"><span class="pill {{ p.effect }}">{{ p.effect }}</span> <code>{{ p.pattern }}</code><div class="small">{{ constraint_label(p.constraints) }} · {{ 'All agents' if not p.agent_id else 'This agent' }}</div>
-{% if p.constraints %}{% with constraints=p.constraints %}{% include "_constraints.html" %}{% endwith %}{% endif %}</div>{% endfor %}
-<a class="small" href="/ui/policies">Manage standing rules</a></details>{% endif %}
-</div>
-{% endfor %}
-</details>{% endif %}
-</section>
-{% else %}<div class="card mut">No active approvals. Agents will appear here when a temporary approval is granted.</div>{% endfor %}
+<div class="activity-heading"><h2>Active approvals</h2><a href="/ui/approvals?tab=active">View all</a></div>
+<div id="active-approvals">{% include "_active_approvals.html" %}</div>
 
 <div class="activity-heading"><h2>Recent activity</h2><a href="/ui/audit">View all</a></div>
 <div class="card activity-list">{% for e in recent %}{% include "_activity_row.html" %}{% else %}<p class="mut collection-empty">No activity yet.</p>{% endfor %}<a class="btn activity-all" href="/ui/audit">View all activity →</a></div>
 {% endblock %}
 {% block scripts %}
+{% include "_approval_refresh.html" %}
 <script>
 /* Live dashboard. Without this the page is what it always was: server-rendered, correct on load,
    and stale afterwards. With it, requests arrive as they are made and resolve as they are decided,
@@ -141,6 +112,11 @@
 
   /* A full redraw, used after a reconnect and whenever the server says we fell behind. Whatever
      the human had open stays open: losing an expanded request mid-read would be its own bug. */
+  function active(html) {
+    var region = document.getElementById('active-approvals');
+    window.replaceApprovalRegion(region, html);
+  }
+
   function resync(state) {
     if (!state || typeof state.html !== 'string') return;
     var open = [];
@@ -153,10 +129,12 @@
       if (d) d.open = true;
     });
     settle(state.counts);
+    active(state.active_html);
     clock();
   }
 
   function apply(event) {
+    active(event.active_html);
     if (event.type === 'ping' || event.type === 'hello') return settle(event.counts);
     if (event.type === 'resync') return resync(event);
     if (event.type === 'request.created') add('pending-list', 'req-' + event.id, event.html);
@@ -221,6 +199,14 @@
     else retry();
   });
 
+  // Grants can expire or be consumed without a request event. Reconcile the complete
+  // read model periodically, including when a phone wakes from sleep.
+  setInterval(function () {
+    if (document.visibilityState !== 'visible') return;
+    fetch('/ui/live', {credentials: 'same-origin'}).then(function (r) { return r.ok ? r.json() : null; }).then(function (state) {
+      if (state) { active(state.active_html); settle(state.counts); }
+    }).catch(function () {});
+  }, 15000);
   connect();
 })();
 </script>

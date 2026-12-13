@@ -204,16 +204,12 @@ async def test_notifications_are_durable_and_do_not_repeat_on_unchanged_assignme
 
 
 async def test_native_tools_reject_actor_injection_and_default_to_general(db, agent):
-    with pytest.raises(tasks.TaskError):
-        await tasks_mcp.execute(db, agent, "work_create_task", {"title": "No grant"})
-    await db.rollback()
-    await db.refresh(agent)
-    await tasks.set_access(db, "brd_kw", agent.id, {"read": True, "write": True})
     with pytest.raises(tasks.TaskError) as exc:
         await tasks_mcp.execute(db, agent, "work_create_task", {"title": "Spoof", "actor": "owner"})
     assert exc.value.code == "invalid_arguments"
     task = await tasks_mcp.execute(db, agent, "work_create_task", {"title": "Valid"})
     assert task["board_id"] == "brd_kw"
+    await tasks.set_access(db, "brd_kw", agent.id, {"read": True, "write": True})
     updated = await tasks_mcp.execute(db, agent, "work_update_task",
                                      {"task_id": task["id"], "expected_version": 1, "notes": "Plan"})
     assert updated["notes"] == "Plan" and updated["title"] == "Valid"

@@ -160,8 +160,13 @@ def test_request_patterns_and_status(env, seeded, fake_ssh, capsys):
 
 
 def test_tools_without_mcp_resources(env, seeded, capsys):
+    # Enabled agents can discover task destinations and submit tasks without a board grant.
+    # Board content, repository context and upstream tools must remain undisclosed here.
+    expected = ["work_create_task", "work_list_task_destinations"]
     code, out, _ = run(capsys, "tools")
-    assert code == 0 and out == ""
+    assert code == 0 and sorted(line.split()[0] for line in out.splitlines()) == expected
+    code, out, _ = run(capsys, "tools", "--json")
+    assert code == 0 and sorted(tool["name"] for tool in json.loads(out)["tools"]) == expected
     code, _, err = run(capsys, "tool", "ha", "--list")
     assert code == 5 and "no tools" in err
 
@@ -211,7 +216,7 @@ def _approve_first_pending(env, needle, **decision) -> str:
             page = http.get("/ui").text
             # Activity can mention the operation before its pending card is rendered.
             # Select the matching actionable card, never a substring of the whole page.
-            cards = re.findall(r'<article\b[^>]*\bdata-request="([^"]+)"[^>]*>(.*?)</article>', page, re.S)
+            cards = re.findall(r'<article\b[^>]*\bdata-request="([^"]+)"[^>]*>(.*?)</article>', page, re.DOTALL)
             rid = next((rid for rid, card in cards if needle in card
                         and f'action="/ui/requests/{rid}/decide"' in card), None)
             if rid:

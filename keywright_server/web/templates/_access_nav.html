@@ -1,0 +1,5 @@
+<nav class="row" aria-label="Access sections" style="margin-bottom:16px">
+{% for href, label in [('/ui/access', 'Permissions'), ('/ui/agents', 'Agents'), ('/ui/policies', 'Advanced rules')] %}
+<a class="btn sm {{ 'p' if request.url.path == href }}" href="{{ href }}" {% if request.url.path == href %}aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}
+</nav>

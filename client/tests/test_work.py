@@ -32,11 +32,57 @@ def test_work_cli_round_trip(live_server, work_access, monkeypatch, capsys):
     assert len(json.loads(capsys.readouterr().out)["comments"]) == 1
 
 
-def test_work_cli_denied_without_board_grant(live_server, monkeypatch, capsys):
+def test_work_cli_creates_without_board_grant_but_content_stays_private(live_server, monkeypatch, capsys):
     monkeypatch.setenv("KW_URL", live_server)
     monkeypatch.setenv("KW_TOKEN", "gk_testtoken")
-    assert cli.main(["work", "create", "--data", '{"title":"Denied"}', "--json"]) == 4
+    assert cli.main(["work", "destinations", "--json"]) == 0
+    destinations = json.loads(capsys.readouterr().out)["destinations"]
+    assert destinations == [{"board_id": "brd_kw", "name": "Keywright", "project_id": None, "active": True}]
+    assert cli.main(["work", "create", "--data", '{"title":"Submitted","assignee":"owner"}', "--json"]) == 0
+    created = json.loads(capsys.readouterr().out)
+    assert created["board_id"] == "brd_kw" and created["assignee"] == "owner"
+    assert created["creator"].startswith("agent:")
+    assert cli.main(["work", "get", created["id"], "--json"]) == 4
     assert json.loads(capsys.readouterr().out)["error"] == "forbidden"
+    assert cli.main(["work", "list", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["tasks"] == []
+
+
+@pytest.fixture
+async def submission_projects(db):
+    active = await tasks.create_project(db, tasks.ProjectCreate(key="release", name="Release"))
+    archived = await tasks.create_project(db, tasks.ProjectCreate(key="old", name="Old project"))
+    await tasks.archive_project(db, archived["project_id"], 1, True)
+    return active, archived
+
+
+def test_work_cli_targets_active_projects_and_returns_actionable_destination_errors(live_server, submission_projects, monkeypatch, capsys):
+    monkeypatch.setenv("KW_URL", live_server)
+    monkeypatch.setenv("KW_TOKEN", "gk_testtoken")
+    active, archived = submission_projects
+    for field in ("project_id", "board_id"):
+        fields = {"title": "Release review", field: active[field], "assignee": "owner"}
+        assert cli.main(["work", "create", "--data", json.dumps(fields), "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["board_id"] == active["board_id"]
+    for fields, code, error in (({"project_id": "missing"}, 5, "not_found"),
+                                ({"project_id": archived["project_id"]}, 2, "invalid_transition")):
+        assert cli.main(["work", "create", "--data", json.dumps({"title": "Rejected", **fields}), "--json"]) == code
+        result = json.loads(capsys.readouterr().out)
+        assert result["error"] == error and "General" in result["message"]
+
+
+@pytest.fixture
+async def disabled_work_agent(agent, db):
+    from keywright_server.models import now
+    agent.disabled_at = now()
+    await db.commit()
+
+
+def test_work_cli_rejects_disabled_agent(live_server, disabled_work_agent, monkeypatch, capsys):
+    monkeypatch.setenv("KW_URL", live_server)
+    monkeypatch.setenv("KW_TOKEN", "gk_testtoken")
+    assert cli.main(["work", "create", "--data", '{"title":"Rejected"}', "--json"]) == 6
+    assert "Work call failed" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("args", [["get"], ["create", "--data", "[]"], ["list", "unexpected"]])

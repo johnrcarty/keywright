@@ -59,7 +59,9 @@ async def test_ui_keygen_and_enroll_flow(live_server, ssh_res, monkeypatch):
         return True, "keywright: key installed; key login verified", "ssh-ed25519 AAAAhostkey"
 
     monkeypatch.setattr(ssh, "enroll_with_password", fake_enroll)
-    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
+    # This checks the enrollment contract, not latency; parallel CI can delay the local server.
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server},
+                                 follow_redirects=True, timeout=20) as http:
         await http.post("/ui/login", data={"password": "adminpass123"})
         page = await http.get(f"/ui/resources/{ssh_res.id}")
         assert "Generate key on this Keywright" in page.text
@@ -68,7 +70,7 @@ async def test_ui_keygen_and_enroll_flow(live_server, ssh_res, monkeypatch):
         # the paste-able script endpoint works without login
         cmd = page.text.split("curl -fsSL ")[1].split(" | sh")[0]
         path = "/enroll/" + cmd.split("/enroll/")[1]
-        async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}) as anon:
+        async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, timeout=20) as anon:
             script = await anon.get(path)
             assert script.status_code == 200 and "authorized_keys" in script.text and "ssh-ed25519" in script.text
             bad = await anon.get("/enroll/nope")

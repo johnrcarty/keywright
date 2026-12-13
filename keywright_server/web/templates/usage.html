@@ -11,6 +11,7 @@
 {% endmacro %}
 {% macro headings(first) %}<thead><tr><th>{{ first }}</th><th>Requests</th><th>Input</th><th>Output</th><th>Total tokens</th><th>Coverage</th><th>Errors</th></tr></thead>{% endmacro %}
 {% block body %}
+{% include "_activity_nav.html" %}
 <h1>LLM usage</h1>
 <p class="page-intro">Track model activity across providers and see which agents and gateway keys drive it.</p>
 <form method="get" action="/ui/usage" class="card">

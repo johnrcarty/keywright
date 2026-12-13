@@ -1,4 +1,4 @@
-"""Native work tools: authenticated identity and board permissions are always server supplied."""
+"""Native work tools: creation is open to enabled agents; content stays board-scoped."""
 import mcp_types as types
 from pydantic import Field, ValidationError
 
@@ -7,6 +7,11 @@ from . import github, repositories, tasks
 
 class Boards(tasks.Input):
     include_archived: bool = False
+    offset: int = Field(default=0, ge=0, le=1000000)
+    limit: int = Field(default=100, ge=1, le=100)
+
+
+class Destinations(tasks.Input):
     offset: int = Field(default=0, ge=0, le=1000000)
     limit: int = Field(default=100, ge=1, le=100)
 
@@ -43,20 +48,24 @@ OPERATIONS = {
     "work_list_locations": (repositories.Locations, "List repository environment locations; host details require existing Git execution permission."),
     "work_get_location_context": (repositories.Context, "Resolve a location in the requested environment only. Multiple locations without a primary require an explicit choice."),
     "work_list_boards": (Boards, "List authorized project boards and General; grants no host access."),
+    "work_list_task_destinations": (Destinations, "List active task destination names and IDs, including General. Available to every enabled agent; reveals no board content or permissions."),
     "work_list_tasks": (tasks.TaskFilter, "List tasks across authorized boards, or filter to one project/board."),
     "work_get_task": (Get, "Read an authorized task with local comments and activity."),
-    "work_create_task": (tasks.TaskCreate, "Create a local Backlog/Ready task. Defaults to General, requiring explicit access."),
+    "work_create_task": (tasks.TaskCreate, "Create a local Backlog/Ready task on any active board or project without board access or approval. Omit board_id/project_id for General. Assign owner to request human attention. Creation grants no read, edit, claim, repository or host access."),
     "work_update_task": (Update, "Edit local planning fields with expected_version. Agent execution requires claiming; not available yet."),
     "work_comment_task": (Comment, "Append a local comment, deduplicated by task, actor and idempotency key."),
 }
 
 
-def list_tools():
+CREATION_TOOLS = {"work_create_task", "work_list_task_destinations"}
+
+
+def list_tools(*, creation_only=False):
     return [types.Tool(name=name, description=description, input_schema=model.model_json_schema(),
                        annotations=types.ToolAnnotations(read_only_hint=name in {
-                           "work_list_boards", "work_list_tasks", "work_get_task", "work_list_repositories",
+                           "work_list_boards", "work_list_task_destinations", "work_list_tasks", "work_get_task", "work_list_repositories",
                            "work_get_repository", "work_list_locations", "work_get_location_context", "work_get_github_discussion"}))
-            for name, (model, description) in OPERATIONS.items()]
+            for name, (model, description) in OPERATIONS.items() if not creation_only or name in CREATION_TOOLS]
 
 
 async def execute(db, agent, name, arguments):
@@ -76,6 +85,8 @@ async def execute(db, agent, name, arguments):
         return await repositories.context(db, data, agent)
     if name == "work_list_boards":
         return await tasks.list_boards(db, agent, **data.model_dump())
+    if name == "work_list_task_destinations":
+        return await tasks.list_task_destinations(db, agent, **data.model_dump())
     if name == "work_list_tasks":
         return await tasks.list_tasks(db, data, agent)
     if name == "work_get_task":

@@ -2,6 +2,8 @@
 import asyncio
 import hashlib
 import json
+import re
+import shutil
 import subprocess
 from datetime import timedelta
 from types import SimpleNamespace
@@ -320,6 +322,8 @@ async def test_shared_feedback_access_covers_future_agents_and_keeps_review_boun
     form.update({f"s:{tool}": "allow" for tool in tools})
     async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
         await http.post("/ui/login", data={"password": "adminpass123"})
+        access_page = await http.get('/ui/access', params={'resource': shared.id})
+        form['policy_snapshot'] = re.search(r'name="policy_snapshot" value="([a-f0-9]+)"', access_page.text).group(1)
         assert (await http.post("/ui/access", data=form)).status_code == 200
         policies = list(await db.scalars(select(Policy)))
         assert len(policies) == len(tools)
@@ -353,6 +357,8 @@ async def test_shared_feedback_access_covers_future_agents_and_keeps_review_boun
         assert (await call(agent, shared, "knowledge_list"))["error"] == "denied"
         assert (await call(future, shared, "knowledge_list"))["documents"]
         form.update({f"s:{tool}": "ask" for tool in tools})
+        access_page = await http.get('/ui/access', params={'resource': shared.id})
+        form['policy_snapshot'] = re.search(r'name="policy_snapshot" value="([a-f0-9]+)"', access_page.text).group(1)
         assert (await http.post("/ui/access", data=form)).status_code == 200
         assert (await call(future, shared, "knowledge_list"))["error"] == "locked"
 
@@ -590,7 +596,9 @@ async def test_ui_create_publish_search_review_export_csrf(live_server, db, agen
         page = await http.get("/ui/knowledge/proposals/" + proposal["proposal_id"])
         assert "Changes from current publication" in page.text and "Session summary" in page.text
         page = await http.post("/ui/knowledge/proposals/" + proposal["proposal_id"], data={"action": "approve"})
-        assert "Lesson" in page.text
+        assert "Proposal published." in page.text and page.url.params["tab"] == "review"
+        published = await http.get("/ui/knowledge", params={"collection": res.id})
+        assert "Lesson" in published.text
         page = await http.get("/ui/access", params={"resource": res.id})
         assert "knowledge_search" in page.text and "knowledge_propose" in page.text
         page = await http.get(f"/ui/resources/{res.id}")
@@ -611,3 +619,320 @@ async def test_local_index_startup_is_idempotent(db, collection):
 async def test_proxy_cannot_bypass_broker(collection):
     with pytest.raises(ValueError):
         await mcp_proxy.call_tool(collection.config, "knowledge_list", {})
+
+
+def test_reader_formats_markdown_without_executable_html_or_image_requests():
+    from keywright_server.web.knowledge_ui import readable
+
+    body = '# Heading\n\n**Bold**\n\n<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n'
+    body += '[unsafe](javascript:alert(1)) [encoded](jav&#x61;script:alert(1)) [file](file:///etc/passwd)\n\n'
+    body += '![remote image](https://example.invalid/pixel) [safe](https://example.invalid/docs)'
+    result = str(readable(body))
+    assert '<h1 id="note-heading">Heading</h1>' in result and '<strong>Bold</strong>' in result
+    assert '<script>' not in result and '<img' not in result
+    assert 'href="javascript:' not in result and 'href="file:' not in result
+    assert '&lt;script&gt;' in result and 'href="https://example.invalid/docs"' in result
+
+
+async def test_knowledge_workspace_remembers_scope_and_separates_maintenance(live_server, db, collection):
+    rev = await publish(db, collection)
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
+        await http.post('/ui/login', data={'password': 'adminpass123'})
+        page = await http.get('/ui/knowledge')
+        assert 'Storage architecture' in page.text and 'Search ProjectKnowledge' in page.text
+        assert 'Update search passages' not in page.text
+        assert 'kw_knowledge_collection' in http.cookies
+        other = await k.create_collection(db, 'OtherKnowledge')
+        await db.commit()
+        page = await http.get('/ui/knowledge')
+        assert f'/ui/knowledge/documents/{rev.document_id}' in page.text
+        settings_page = await http.get('/ui/knowledge', params={'collection': collection.id, 'tab': 'settings'})
+        assert 'Update search passages' in settings_page.text
+        browser = await http.get('/ui/knowledge?browse=true')
+        assert 'OtherKnowledge' in browser.text and 'Choose a collection' in browser.text
+        http.cookies.delete('kw_knowledge_collection')
+        missing_scope = await http.get('/ui/knowledge?q=needle')
+        assert 'Choose a collection to search its documents.' in missing_scope.text
+        assert other.id in missing_scope.text
+
+
+async def test_editor_retains_invalid_draft_and_generates_path(live_server, db, collection):
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
+        await http.post('/ui/login', data={'password': 'adminpass123'})
+        draft = {'title': 'Keep this draft', 'body': '# Important\nDo not lose this text <tag>',
+                 'path': '../bad.md', 'kind': 'documentation', 'source': 'issue:42', 'mode': 'write'}
+        page = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert page.status_code == 422
+        assert 'Keep this draft' in page.text and 'Do not lose this text &lt;tag&gt;' in page.text
+        assert 'issue:42' in page.text and 'Your draft is still here.' in page.text
+        assert await db.scalar(select(func.count()).select_from(k.Revision)) == 0
+        draft['path'] = ''
+        page = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert page.status_code == 200 and page.url.path.startswith('/ui/knowledge/documents/')
+        assert '<h1 id="note-important">Important</h1>' in page.text and 'Rebuild the semantic index' not in page.text
+        doc = await db.scalar(select(k.Document))
+        assert doc.path == 'keep-this-draft.md'
+
+
+async def test_editor_conflict_keeps_draft_and_requires_explicit_new_base(live_server, db, collection):
+    old = await publish(db, collection, '# First')
+    current = await publish(db, collection, '# Current', expected_revision=old.id)
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
+        await http.post('/ui/login', data={'password': 'adminpass123'})
+        draft = {'title': 'My changes', 'body': '# Retained draft', 'path': 'architecture.md',
+                 'kind': 'documentation', 'expected_revision': old.id, 'mode': 'write'}
+        page = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert page.status_code == 409 and '# Retained draft' in page.text
+        assert '<h1 id="note-current">Current</h1>' in page.text and f'value="{old.id}"' in page.text
+        await db.refresh(current)
+        assert current.status == 'published'
+        assert await db.scalar(select(func.count()).select_from(k.Revision)) == 2
+        draft['expected_revision'] = current.id
+        page = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert page.status_code == 200 and '<h1 id="note-retained-draft">Retained draft</h1>' in page.text
+
+
+async def test_temporary_editor_preserves_expiry_and_rejects_invalid_date(live_server, db, collection):
+    old = await publish(db, collection, '# Temporary', kind='operational', retention_days=7)
+    expiration = old.expires_at
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
+        await http.post('/ui/login', data={'password': 'adminpass123'})
+        page = await http.get(f'/ui/knowledge/documents/{old.document_id}/edit')
+        assert expiration.strftime('%Y-%m-%dT%H:%M:%S') in page.text
+        draft = {'title': 'Temporary update', 'body': '# Changed', 'path': 'architecture.md', 'kind': 'operational',
+                 'expected_revision': old.id, 'expires_at': 'not-a-date', 'mode': 'write'}
+        invalid = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert invalid.status_code == 422 and '# Changed' in invalid.text
+        draft['expires_at'] = expiration.strftime('%Y-%m-%dT%H:%M:%S')
+        page = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert page.status_code == 200
+        doc = await db.get(k.Document, old.document_id, populate_existing=True)
+        new = await db.get(k.Revision, doc.current_revision)
+        assert new.expires_at == expiration
+
+
+async def test_git_import_requires_preview_and_rechecks_commit(live_server, db, collection, monkeypatch):
+    from keywright_server.web import knowledge_ui
+
+    commit = ['commit-one']
+    async def fake_git(path):
+        if path != 'docs/import.md':
+            raise k.KnowledgeError('Committed file not found.')
+        return '# Imported content', commit[0]
+    monkeypatch.setattr(k, 'git_markdown', fake_git)
+    monkeypatch.setattr(knowledge_ui, 'git_available', lambda: True)
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
+        await http.post('/ui/login', data={'password': 'adminpass123'})
+        draft = {'title': 'Imported note', 'path': 'docs/import.md', 'kind': 'documentation', 'mode': 'import',
+                 'action': 'publish', 'git_commit': ''}
+        missing = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert missing.status_code == 409 and 'Import preview' in missing.text
+        assert await db.scalar(select(func.count()).select_from(k.Revision)) == 0
+        draft['git_commit'] = 'commit-one'
+        draft['preview_path'] = 'docs/import.md'
+        commit[0] = 'commit-two'
+        changed = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert changed.status_code == 409 and 'Imported note' in changed.text and 'commit-two' in changed.text
+        assert await db.scalar(select(func.count()).select_from(k.Revision)) == 0
+        draft['git_commit'] = 'commit-two'
+        published = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert published.status_code == 200 and '<h1 id="note-imported-content">Imported content</h1>' in published.text
+        revision = await db.scalar(select(k.Revision))
+        assert revision.source_version == 'commit-two' and revision.source == 'git:docs/import.md'
+
+
+async def test_git_import_repreviews_changed_path_at_same_commit(live_server, db, collection, monkeypatch):
+    from keywright_server.web import knowledge_ui
+
+    bodies = {'docs/a.md': '# First file', 'docs/b.md': '# Second file'}
+    async def fake_git(path):
+        return bodies[path], 'same-commit'
+    monkeypatch.setattr(k, 'git_markdown', fake_git)
+    monkeypatch.setattr(knowledge_ui, 'git_available', lambda: True)
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
+        await http.post('/ui/login', data={'password': 'adminpass123'})
+        draft = {'title': 'Imported note', 'path': 'docs/a.md', 'kind': 'documentation', 'mode': 'import',
+                 'action': 'preview'}
+        preview = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert preview.status_code == 200 and '<h1 id="note-first-file">First file</h1>' in preview.text
+        assert 'name="preview_path" value="docs/a.md"' in preview.text
+        draft.update(path='docs/b.md', action='publish', git_commit='same-commit', preview_path='docs/a.md')
+        changed = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert changed.status_code == 409 and '<h1 id="note-second-file">Second file</h1>' in changed.text
+        assert 'name="preview_path" value="docs/b.md"' in changed.text
+        assert await db.scalar(select(func.count()).select_from(k.Revision)) == 0
+        draft['preview_path'] = 'docs/b.md'
+        published = await http.post(f'/ui/knowledge/{collection.id}/publish', data=draft)
+        assert published.status_code == 200 and '<h1 id="note-second-file">Second file</h1>' in published.text
+        revision = await db.scalar(select(k.Revision))
+        assert revision.source_version == 'same-commit' and revision.source == 'git:docs/b.md'
+        assert k.markdown(revision) == '# Second file'
+
+
+async def check_ui_script(page, setup, checks):
+    """Exercise the rendered controller when Node is available, without a browser or network."""
+    if node := shutil.which('node'):
+        script = re.findall(r'<script>(.*?)</script>', page.text, re.DOTALL)[-1]
+        harness = """
+        const assert = require('node:assert/strict'), elements = {};
+        const get = id => elements[id] ??= {value: '', addEventListener(type, fn) { this['on'+type] = fn; }};
+        const document = {getElementById: get, addEventListener() {}};
+        const window = get('window');
+        """
+        await asyncio.to_thread(subprocess.run, [node], input=harness + setup + script + checks,
+                                text=True, check=True, timeout=10)
+
+
+async def test_graph_settings_follow_collection_without_falling_back_to_last_visited(live_server, collection):
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}) as http:
+        await http.post('/ui/login', data={'password': 'adminpass123'})
+        page = await http.get('/ui/knowledge/graph', params={'collection': collection.id})
+        assert f'id="kg-settings" href="/ui/knowledge?collection={collection.id}&amp;tab=settings"' in page.text
+        overview = await http.get('/ui/knowledge/graph')
+        assert 'id="kg-settings" href="/ui/knowledge?browse=true"' in overview.text
+        assert 'collection=&amp;tab=settings' not in overview.text
+
+    # Run the rendered controller with a pending fetch: the link must follow the selector
+    # immediately, even when switching collections faster than the graph can load.
+    await check_ui_script(page, """
+        const ResizeObserver = class {observe() {}};
+        const devicePixelRatio = 1, matchMedia = () => ({}), fetch = () => new Promise(() => {});
+        get('knowledge-canvas').getContext = () => ({setTransform() {}, clearRect() {}});
+        get('knowledge-canvas').getBoundingClientRect = () => ({width: 400, height: 300});
+        const picker = get('kg-collection');
+        picker.value = 'first';
+    """, """
+        picker.value = 'second'; picker.onchange();
+        assert.equal(get('kg-settings').href, '/ui/knowledge?collection=second&tab=settings');
+        picker.value = ''; picker.onchange();
+        assert.equal(get('kg-settings').href, '/ui/knowledge?browse=true');
+    """)
+
+
+def sharing_fields(page):
+    form = re.search(r'<form method="post" action="/ui/knowledge/[^/]+/sharing"[^>]*>(.*?)</form>',
+                     page.text, re.DOTALL)
+    assert form and '<select id="audience" name="agent"' in form[1]
+    assert 'name="action" value="show">Show permissions' in form[1]
+    assert form[1].count('name="agent"') == 1 and 'Save ' in form[1]
+    selected = re.search(r'<option value="([^"]*)" selected>', form[1])
+    assert selected
+    fields = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)"', form[1]))
+    assert fields['shown_agent'] == selected[1] and fields['sharing_snapshot']
+    return {'agent': selected[1], **fields}
+
+
+async def test_knowledge_sharing_only_saves_for_the_audience_shown(live_server, db, collection, agent):
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
+        await http.post('/ui/login', data={'password': 'adminpass123'})
+        endpoint = f'/ui/knowledge/{collection.id}/sharing'
+        initial = await http.get('/ui/knowledge', params={'collection': collection.id, 'tab': 'sharing'})
+        fields = sharing_fields(initial)
+        assert fields['agent'] == ''
+        await check_ui_script(initial, """
+            const picker = get('audience');
+            picker.form = {elements: {shown_agent: {value: ''}}};
+        """, """
+            assert.equal(get('sharing-save').disabled, false);
+            picker.value = 'one-agent'; picker.onchange();
+            assert.equal(get('sharing-save').disabled, true);
+            assert.equal(get('sharing-details').hidden, true);
+            assert.equal(get('audience-notice').hidden, false);
+            picker.value = ''; window.onpageshow();
+            assert.equal(get('sharing-save').disabled, false);
+        """)
+        shown = await http.post(endpoint, data={**fields, 'action': 'show', 'agent': agent.id, 'read-only': 'allow'})
+        assert shown.url.params['agent'] == agent.id and await db.scalar(select(func.count()).select_from(Policy)) == 0
+        fields = sharing_fields(shown)
+        assert fields['agent'] == agent.id and f'<strong>{agent.name}</strong>' in shown.text
+        saved = await http.post(endpoint, data={**fields, 'read-only': 'allow', 'contribute': 'ask'})
+        assert saved.status_code == 200 and sharing_fields(saved)['agent'] == agent.id
+        assert set(await db.scalars(select(Policy.agent_id))) == {agent.id}
+
+
+async def test_knowledge_sharing_rejects_unloaded_audience_without_carrying_over_choices(live_server, db, collection, agent):
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
+        await http.post('/ui/login', data={'password': 'adminpass123'})
+        endpoint = f'/ui/knowledge/{collection.id}/sharing'
+        params = {'collection': collection.id, 'tab': 'sharing'}
+        for shown, picked in ((agent.id, ''), ('', agent.id)):
+            page = await http.get('/ui/knowledge', params={**params, 'agent': shown})
+            snapshot = sharing_fields(page)['sharing_snapshot']
+            # Changing the selector without Show permissions must not create a reviewable
+            # draft for the new audience, even if JavaScript is disabled.
+            result = await http.post(endpoint, data={
+                'agent': picked, 'shown_agent': shown, 'read-only': 'allow', 'sharing_snapshot': snapshot})
+            assert result.status_code == 409 and 'Show permissions' in result.text
+            assert 'Save reviewed sharing' not in result.text and 'Save sharing' not in result.text
+
+        for fields in ({'agent': ''}, {'shown_agent': ''}, {'agent': [agent.id, ''], 'shown_agent': ''}):
+            result = await http.post(endpoint, data={**fields, 'read-only': 'allow', 'sharing_snapshot': snapshot})
+            assert result.status_code == 409 and 'Save sharing' not in result.text
+        assert await db.scalar(select(func.count()).select_from(Policy)) == 0
+        missing = await http.get('/ui/knowledge', params={**params, 'agent': 'deleted-agent'})
+        assert 'Agent not found' in missing.text and 'Save sharing' not in missing.text
+
+
+async def test_knowledge_sharing_preserves_exceptions_and_explains_outcomes(live_server, db, collection, agent):
+    from keywright_server.web.knowledge_ui import sharing_context
+
+    blocked = Policy(agent_id=agent.id, pattern=f'mcp/{collection.name}/**', effect='deny')
+    qualified = Policy(agent_id=None, pattern=f'mcp/{collection.name}/tools/knowledge_get/document_id=special', effect='deny')
+    db.add_all([blocked, qualified])
+    await db.commit()
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
+        await http.post('/ui/login', data={'password': 'adminpass123'})
+        sharing = await http.get('/ui/knowledge', params={'collection': collection.id, 'tab': 'sharing'})
+        page = await http.post(f'/ui/knowledge/{collection.id}/sharing', data={
+            **sharing_fields(sharing), 'read-only': 'allow', 'contribute': 'ask'})
+        assert page.status_code == 200 and 'Standing access' in page.text
+        assert await db.get(Policy, blocked.id) and await db.get(Policy, qualified.id)
+        ctx = await sharing_context(db, collection, '')
+        actual = next(row for row in ctx['outcomes'] if row['agent'].id == agent.id)
+        assert actual['capabilities'] == ['Blocked', 'Blocked']
+        future = ctx['outcomes'][0]
+        assert future['capabilities'][0] in ('Mixed access', 'Depends on operation')
+        denied = await http.post(f'/ui/knowledge/{collection.id}/sharing', data={'read-only': 'deny'}, headers={'Origin': 'https://evil.invalid'})
+        assert denied.status_code == 403
+        assert await db.scalar(select(func.count()).select_from(Policy).where(Policy.effect == 'allow')) == 4
+
+
+async def test_knowledge_sharing_rejects_stale_tab_and_retains_choices_for_review(live_server, db, collection):
+    async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}, follow_redirects=True) as http:
+        await http.post('/ui/login', data={'password': 'adminpass123'})
+        endpoint = f'/ui/knowledge/{collection.id}/sharing'
+        initial = await http.get('/ui/knowledge', params={'collection': collection.id, 'tab': 'sharing'})
+        allowed = await http.post(endpoint, data={
+            **sharing_fields(initial), 'read-only': 'allow', 'contribute': 'ask'})
+        assert allowed.status_code == 200
+        tab_a = await http.get('/ui/knowledge', params={'collection': collection.id, 'tab': 'sharing'})
+        tab_b = await http.get('/ui/knowledge', params={'collection': collection.id, 'tab': 'sharing'})
+        blocked = await http.post(endpoint, data={
+            **sharing_fields(tab_b), 'read-only': 'deny', 'contribute': 'ask'})
+        assert blocked.status_code == 200
+        # Tab A changes only Propose changes, while its old Read documents control is still Allow.
+        stale = await http.post(endpoint, data={
+            **sharing_fields(tab_a), 'read-only': 'allow', 'contribute': 'allow'})
+        assert stale.status_code == 409 and 'Nothing was saved' in stale.text
+        assert stale.text.count('<option value="allow" selected>Allow</option>') == 2
+        assert 'Current saved setting: <strong>Block</strong>' in stale.text
+        assert 'Save reviewed sharing' in stale.text and sharing_fields(stale) != sharing_fields(tab_a)
+        policies = list(await db.scalars(select(Policy).execution_options(populate_existing=True)))
+        assert len(policies) == 4 and all(rule.effect == 'deny' for rule in policies)
+        # After reviewing the saved Block, preserve it while explicitly saving the proposal choice.
+        reviewed = await http.post(endpoint, data={
+            **sharing_fields(stale), 'read-only': 'deny', 'contribute': 'allow'})
+        assert reviewed.status_code == 200
+        policies = list(await db.scalars(select(Policy).execution_options(populate_existing=True)))
+        assert len(policies) == 5
+        assert {rule.effect for rule in policies if rule.pattern.endswith('knowledge_propose')} == {'allow'}
+        assert all(rule.effect == 'deny' for rule in policies if not rule.pattern.endswith('knowledge_propose'))
+
+
+def test_reader_links_stay_within_published_collection_and_support_tables():
+    from keywright_server.web.knowledge_ui import readable
+
+    body = "# Overview\n\n[Guide](../guide.md#setup) [Local](#overview)\n\n| Name | Value |\n| --- | --- |\n| One | Two |"
+    result = str(readable(body, "notes/overview.md", {"guide.md": "doc_safe"}))
+    assert 'href="/ui/knowledge/documents/doc_safe#note-setup"' in result
+    assert 'href="#note-overview"' in result and '<table>' in result

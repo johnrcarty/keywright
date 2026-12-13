@@ -110,6 +110,19 @@ class KnowledgeChunk(Base):
     section_path: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
 
 
+class ProjectMailbox(Base):
+    """One durable reservation per address, including when a provider outcome is uncertain."""
+
+    __tablename__ = "project_mailboxes"
+    address: Mapped[str] = mapped_column(String, primary_key=True)
+    resource_id: Mapped[str] = mapped_column(ForeignKey("resources.id"), index=True)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), index=True)
+    project: Mapped[str] = mapped_column(String)
+    sealed_password: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String, default="unconfirmed")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+
+
 class MailMessage(Base):
     __tablename__ = "mail_messages"
     id: Mapped[str] = mapped_column(String, primary_key=True)

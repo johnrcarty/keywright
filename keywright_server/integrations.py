@@ -35,6 +35,12 @@ class Integration:
 
 PRESETS = (
     Integration(
+        "email", "Project email", "Create project addresses and read their inboxes through Keywright.",
+        "MXroute API key", "email", "mcp", adapter="email", default_name="Email",
+        instructions="Use a dedicated domain with working MX records and a restricted API key.",
+        keywords="mailbox imap mxroute email accounts", setup_url="https://api.mxroute.com/docs",
+    ),
+    Integration(
         "github", "GitHub", "Repository discovery and issue imports into project boards.",
         "Personal access token", "github", "native",
         keywords="git repositories issues projects tasks boards",

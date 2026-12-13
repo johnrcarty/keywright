@@ -1,6 +1,6 @@
 # keywright-router
 
-Version **0.0.2** is [published](https://github.com/johnrcarty/keywright/releases/tag/v0.0.2).
+[Keywright 0.0.3 release notes](https://github.com/johnrcarty/keywright/blob/v0.0.3/docs/releases/0.0.3.md).
 
 Acts on mail that reaches the agents' mailbox. It is an ordinary Keywright agent (`mail-router`):
 
@@ -58,7 +58,7 @@ keywright-router run        # the container's command
 4. **Rules.** Edit `./rules.yaml` (seeded from the example).
    Set `llm.gateway` to the name of the LLM gateway resource.
 5. **Start.** Deploy your chosen email MCP service separately. With Python 3.12 or newer,
-   install the published router with `pipx install keywright-router==0.0.2`, then run
+   install the router with `pipx install keywright-router==0.0.3`, then run
    `keywright-router dry-run --config ./rules.yaml` before enabling
    `keywright-router run --config ./rules.yaml`. Supply `KW_URL` and `KW_TOKEN` through
    the environment. This optional integration is not part of the minimal Compose stack.

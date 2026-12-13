@@ -3,6 +3,7 @@ from keywright.setup import check, claude_code, codex
 
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / '.hermes'))
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / '.claude'))
     monkeypatch.setenv('CODEX_HOME', str(tmp_path / '.codex'))
     monkeypatch.setattr(check.shutil, 'which', lambda name: None)

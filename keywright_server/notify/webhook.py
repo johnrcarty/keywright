@@ -38,7 +38,7 @@ class WebhookNotifier(Notifier):
         url = self.config.get("url", "")
         if not url.startswith(("http://", "https://")):
             return ProbeResult(ok=False, message="URL must start with http:// or https://")
-        return ProbeResult(ok=True, message="Saved. A test POST is sent on the first request.")
+        return ProbeResult(ok=True, message="URL format is valid. Delivery has not been tested.")
 
     async def send(self, req: AccessRequest, agent: Agent, links: dict[str, str], buttons: list[str]) -> None:
         from ..approvals import SCOPE_LABELS

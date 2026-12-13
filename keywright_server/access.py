@@ -34,10 +34,8 @@ def binds_exactly(detail: dict | None) -> bool:
 
 
 def path_scoped(detail: dict | None) -> bool:
-    """A single file write. Its pattern already names host and path, so approving the patterns for
-    a short time means "any contents at this path, briefly": bounded in time instead of pinned to
-    a hash, which is what iterating on a script needs."""
-    return bool(detail) and "sha256" in detail and "operations" not in detail
+    """A single file write, eligible for approval by path instead of by contents."""
+    return bool(detail) and "path" in detail and "sha256" in detail and "operations" not in detail
 
 
 def hazards_of(detail: dict | None) -> list[dict]:
@@ -61,9 +59,8 @@ def hazard_level(detail: dict | None) -> str | None:
 
 
 def binds_operation(constraints: dict | None) -> bool:
-    """Whether constraints pin one exact operation (command, file digest, path or tool arguments),
-    as opposed to only the target identity."""
-    return bool(constraints) and any(k not in TARGET_KEYS for k in constraints)
+    """A flagged operation needs an exact approval, not a target or any-content write grant."""
+    return bool(constraints) and any(k not in TARGET_KEYS and k != "write_path" for k in constraints)
 
 
 TARGET_KEYS = ("resource_id", "host", "user", "server", "gateway", "to_resource_id", "to_host", "to_user")
@@ -83,19 +80,30 @@ def constraints_for(detail: dict | None, extent: str) -> dict | None:
     return operation_constraints(operation_detail(detail), extent)
 
 
-def operation_constraints(operation: dict | None, extent: str) -> dict | None:
+def operation_constraints(operation: dict | None, extent: str, *, batched: bool = False) -> dict | None:
     if not operation:
         return None
     if extent == "exact":
         return operation
     # Broader command/tool patterns still bind to the target identity and SSH account.
-    return {k: v for k, v in operation.items() if k in TARGET_KEYS} or None
+    constraints = {k: v for k, v in operation.items() if k in TARGET_KEYS}
+    if not batched and path_scoped(operation):
+        # Literal patterns also match descendants. Bind the write itself, even on the user grant.
+        constraints["write_path"] = operation["path"]
+    return constraints or None
 
 
 def operation_matches(constraints: dict | None, operation: dict | None) -> bool:
     if not constraints:
         return True
-    if operation is None or not constraints.keys() <= operation.keys():
+    if operation is None:
+        return False
+    if "write_path" in constraints:
+        # Reads also have a path, but only puts have a digest. Its value and size may vary.
+        if not path_scoped(operation):
+            return False
+        operation = {**operation, "write_path": operation["path"]}
+    if not constraints.keys() <= operation.keys():
         return False
     # JSON equality must distinguish true from 1, unlike Python container equality.
     try:
@@ -117,6 +125,8 @@ def constraint_label(constraints: dict[str, Any] | None) -> str:
         return "Exact tool arguments"
     if "sha256" in constraints:
         return "Exact file contents"
+    if "write_path" in constraints:
+        return f"Write any contents at {constraints['write_path']}"
     if "path" in constraints:
         return "Exact path"
     if "user" in constraints:

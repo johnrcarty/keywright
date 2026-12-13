@@ -1,8 +1,6 @@
 (() => {
   const banner = document.getElementById('work-updates');
   const showUpdate = () => { if (banner) banner.hidden = false; };
-  const filters = document.querySelector('.work-filter-panel');
-  if (filters && matchMedia('(max-width:700px)').matches) filters.open = false;
   document.querySelector('a[href="#new-task"]')?.addEventListener('click', () => {
     document.getElementById('new-task').open = true;
   });

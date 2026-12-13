@@ -1,5 +1,6 @@
-{% extends "base.html" %}{% block title %}Rules{% endblock %}{% block body %}
-<h1>Standing rules</h1>
+{% extends "base.html" %}{% block title %}Advanced rules{% endblock %}{% block body %}
+<h1>Advanced rules</h1>
+{% include "_access_nav.html" %}
 <p class="page-intro"><a href="/ui/friction">Review approval friction and exact-operation suggestions</a>.</p>
 {% if error %}<div class="card" role="alert">{{ error }}</div>{% endif %}
 <div class="card">
@@ -22,7 +23,7 @@
 </section>
 {% endif %}
 <div class="card"><table class="data-table" role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Effect</th><th scope="col" role="columnheader">Pattern</th><th scope="col" role="columnheader">Agent</th><th scope="col" role="columnheader">Note</th><th scope="col" role="columnheader">Added</th><th scope="col" role="columnheader">Actions</th></tr></thead><tbody role="rowgroup">
-{% for p in rows %}<tr role="row"><td role="cell" data-label="Effect"><div class="cell-value"><span class="pill {{ p.effect }}">{{ p.effect }}</span></div></td><td role="cell" data-label="Pattern" class="wide"><div class="cell-value"><code>{{ p.pattern }}</code></div></td>
+{% for p in rows %}<tr role="row" id="rule-{{ p.id }}"><td role="cell" data-label="Effect"><div class="cell-value"><span class="pill {{ p.effect }}">{{ p.effect }}</span></div></td><td role="cell" data-label="Pattern" class="wide"><div class="cell-value"><code>{{ p.pattern }}</code></div></td>
 <td role="cell" data-label="Agent" class="wide"><div class="cell-value">{{ agent_map[p.agent_id].name if p.agent_id in agent_map else '<i class="mut">all</i>'|safe }}</div></td><td role="cell" data-label="Note" class="wide small"><div class="cell-value">{{ p.note }}<div>{{ constraint_label(p.constraints) }}</div>{% if p.constraints %}<details><summary>Operation constraints</summary>{% with constraints=p.constraints %}{% include "_constraints.html" %}{% endwith %}</details>{% endif %}{% if p.request_id %}<a href="/ui/requests/{{ p.request_id }}">Original decision</a>{% endif %}</div></td>
 <td role="cell" data-label="Added" class="small mut"><div class="cell-value">{{ p.created_at.strftime('%m-%d') }} · {{ p.created_by }}</div></td>
 <td role="cell" data-label="Actions" class="wide actions"><div class="cell-value"><form method="post" action="/ui/policies/{{ p.id }}/delete" class="inline"><button class="btn sm">Delete</button></form></div></td></tr>{% endfor %}

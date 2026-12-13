@@ -38,6 +38,7 @@ class HomeAssistantNotifier(Notifier):
     label = "Home Assistant (companion app)"
     description = "Actionable push via notify.mobile_app_* services; taps come back over the HA websocket."
     supports_actions = True
+    probe_checks_connection = True
     max_actions = 3  # Android caps at 3 buttons; iOS allows more but 3 keeps both consistent
     fields: ClassVar[list[Field]] = [
         Field("base_url", "Home Assistant URL", "url", required=True,

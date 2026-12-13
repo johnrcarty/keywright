@@ -53,6 +53,7 @@ async def start(db, agent, target):
     result = await shopping_mcp.handle(db, agent, "session-a", {"host": target.name, "action": "start"})
     req = await db.get(AccessRequest, result.structured_content["request_id"])
     assert approvals.offered_scopes(req) == ("shopping20", "deny")
+    assert result.structured_content.get("expires_at") == req.expires_at.isoformat()
     await approvals.decide(db, req.id, "shopping20", via="ui")
     return req
 
@@ -67,6 +68,7 @@ async def approve_checkout(db, agent, target):
     assert result.structured_content["error"] == "approval_required", result
     req = await db.get(AccessRequest, result.structured_content["request_id"])
     assert req.detail["checkout"]["total_cents"] == 3000
+    assert result.structured_content.get("expires_at") == req.expires_at.isoformat()
     assert req.detail["checkout"]["items"][0]["special_instructions"] == "No onions or sour cream"
     await approvals.decide(db, req.id, "once", via="ui")
     return req
@@ -171,23 +173,57 @@ async def test_change_during_final_recheck_never_submits(db, agent, target, log_
     assert not any("submit" in c for c in remote)
 
 
-async def test_unknown_submit_stays_reserved(db, agent, target, log_notifier, remote, monkeypatch):
+@pytest.fixture(name="checkout_timeout")
+async def simulate_checkout_timeout(db, agent, target, log_notifier, remote, monkeypatch):
     await start(db, agent, target)
     await approve_checkout(db, agent, target)
     original = ssh.run
 
     async def timeout(config, command, **kwargs):
-        if "submit" in shlex.split(shlex.split(command)[-1]):
+        result = await original(config, command, **kwargs)
+        if "submit" in remote[-1]:
             raise TimeoutError("lost after send")
-        return await original(config, command, **kwargs)
+        return result
 
     monkeypatch.setattr(ssh, "run", timeout)
-    result = await shopping_mcp.handle(db, agent, "session-a", checkout_args(target))
-    assert result.structured_content["error"] == "ssh_failed"
+    return await shopping_mcp.handle(db, agent, "session-a", checkout_args(target))
+
+
+async def test_unknown_submit_stays_reserved(db, agent, target, remote, checkout_timeout):
+    data = checkout_timeout.structured_content
+    assert checkout_timeout.is_error and data["error"] == "ssh_failed"
+    assert data["stage"] == "outcome_unknown"
+    assert data["ssh_stage"] == "unreachable"
+    assert "check order status" in data["hint"].lower() and "do not retry" in data["hint"].lower()
+    assert ssh.failure_stage(TimeoutError())[1] not in checkout_timeout.content[0].text
+    assert json.loads(checkout_timeout.content[0].text) == data
     row = await db.get(ShoppingCart, (target.id, "fixture-cart"))
     assert row.submit_state == "outcome_unknown"
     result = await shopping_mcp.handle(db, agent, "session-a", checkout_args(target))
     assert result.structured_content["error"] == "checkout_attempted"
+    assert sum("submit" in c for c in remote) == 1
+
+
+async def test_final_preview_timeout_is_not_a_submit(db, agent, target, log_notifier, remote, monkeypatch):
+    await start(db, agent, target)
+    await approve_checkout(db, agent, target)
+    original = ssh.run
+    remote.clear()
+
+    async def timeout(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if len(remote) == 2:
+            raise TimeoutError("lost during recheck")
+        return result
+
+    monkeypatch.setattr(ssh, "run", timeout)
+    result = await shopping_mcp.handle(db, agent, "session-a", checkout_args(target))
+    data = result.structured_content
+    assert result.is_error and data["error"] == "ssh_failed"
+    assert (data["stage"], data["hint"]) == ssh.failure_stage(TimeoutError())
+    assert "ssh_stage" not in data
+    assert not any("submit" in c for c in remote)
+    assert await db.get(ShoppingCart, (target.id, "fixture-cart")) is None
 
 
 @pytest.mark.parametrize("change", ["card", "empty", "partial", "currency"])

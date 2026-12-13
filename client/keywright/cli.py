@@ -70,10 +70,26 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--json", action="store_true")
 
     sp = sub.add_parser("work", help="native work boards and repository context")
-    sp.add_argument("action", choices=("boards", "list", "get", "create", "update", "comment", "repositories", "repository", "locations", "context", "discussion"))
+    sp.add_argument("action", choices=("boards", "destinations", "list", "get", "create", "update", "comment", "repositories", "repository", "locations", "context", "discussion"))
     sp.add_argument("task_id", nargs="?")
     sp.add_argument("--data", default="{}", help="JSON fields or filters; updates require expected_version")
     sp.add_argument("--json", action="store_true")
+
+    sp = sub.add_parser("email", help="create and read agent-owned project mailboxes through the broker")
+    email = sp.add_subparsers(dest="action", required=True)
+    for action, description in (("create", "provision a mailbox and verify access"),
+                                ("list", "list your project addresses"),
+                                ("inbox", "list recent messages, newest first"),
+                                ("read", "read a message without marking it seen")):
+        command = email.add_parser(action, help=description)
+        if action != "list":
+            command.add_argument("project", help="project slug, e.g. atlas")
+        if action == "inbox":
+            command.add_argument("--limit", type=int, help="number of messages (1–25, default 10)")
+        if action == "read":
+            command.add_argument("message_id", help="ID returned by kw email inbox")
+        command.add_argument("--resource", default="Email", help="email resource name (default: Email)")
+        gated(command)
 
     sp = sub.add_parser("shop", help="DoorDash shopping session, cached guide, status or reviewed checkout")
     sp.add_argument("host")
@@ -184,7 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("logout", help="forget a stored profile")
     sp.add_argument("--name", default="default")
 
-    sp = sub.add_parser("setup", help="configure this machine: claude-code | codex | check | uninstall")
+    sp = sub.add_parser("setup", help="configure this machine: claude-code | codex | hermes | check | uninstall")
     ss = sp.add_subparsers(dest="target", required=True)
     cc = ss.add_parser("claude-code")
     cc.add_argument("--mcp", choices=("keep", "user", "remove"), default="keep")
@@ -193,6 +209,9 @@ def build_parser() -> argparse.ArgumentParser:
     cx = ss.add_parser("codex")
     cx.add_argument("--mcp", choices=("none", "keep"), default="none")
     cx.add_argument("--dry-run", action="store_true")
+    hm = ss.add_parser("hermes", help="install the Keywright plugin in the selected Hermes profile")
+    hm.add_argument("--dry-run", action="store_true")
+    hm.add_argument("--uninstall", action="store_true", help="remove only this profile's Keywright plugin files")
     ss.add_parser("check")
     un = ss.add_parser("uninstall")
     un.add_argument("--keep-config", action="store_true")
@@ -215,6 +234,23 @@ class Gate:
         self.wait = 0 if getattr(args, "no_wait", False) else int(getattr(args, "wait", 0) or 0)
         self.quiet = bool(getattr(args, "quiet", False))
         self.as_json = bool(getattr(args, "json", False))
+
+    def event(self, name: str, rid: str) -> None:
+        if os.environ.get("KW_EVENT_SOCKET"):
+            from .events import send
+
+            send(name, rid, self.session, self.profile.mcp_url)
+
+    def decision(self, rid: str, status: Any) -> None:
+        if status in ("approved", "denied", "expired"):
+            self.event(f"approval.{status}", rid)
+
+    def requested(self, data: dict, tool: str, arguments: dict, wait: int) -> None:
+        if os.environ.get("KW_EVENT_SOCKET"):
+            from .events import send, summary
+
+            card = summary(tool, arguments.get("host", ""), data.get("expires_at"), wait)
+            send("approval.requested", data.get("request_id", ""), self.session, self.profile.mcp_url, card=card)
 
     def call(self, tool: str, arguments: dict[str, Any], read_timeout: float = 60.0):
         from .transport import call
@@ -242,6 +278,8 @@ class Gate:
                              "check with the user before repeating it", EXIT_TRANSPORT)
             return _fail(f"could not reach the broker ({e})", EXIT_TRANSPORT)
         data = payload(first)
+        if tool == "access_request":
+            self.decision(data.get("request_id", ""), data.get("status"))
         pending_request = tool == "access_request" and data.get("status") == "pending"
         if not first.is_error and not pending_request:
             return data, EXIT_OK
@@ -249,6 +287,7 @@ class Gate:
         if kind != "approval_required":
             return self._error(data)
         rid = str(data.get("request_id") or "")
+        self.requested(data, tool, arguments, self.wait)
         _say_pending(data, self.quiet)
         if self.wait <= 0 or not rid:
             return data, EXIT_PENDING
@@ -262,9 +301,14 @@ class Gate:
         try:
             second = self.call(tool, args, read_timeout=remote_timeout + 30)
         except TransportError as e:
+            self.event("operation.unknown", rid)
             return _fail(f"approved, but the outcome is unknown: the connection failed during execution ({e}); "
                          "check with the user before repeating it", EXIT_TRANSPORT)
         data = payload(second)
+        if second.is_error and data.get("error") == "approval_required":
+            self.requested(data, tool, arguments, 0)  # A second gate returns pending without polling.
+        else:
+            self.event(_operation_event(tool, second, data), rid)
         return (data, EXIT_OK) if not second.is_error else self._error(data)
 
     def _poll(self, rid: str, notified: Any) -> tuple[bool, dict[str, Any]]:
@@ -285,6 +329,7 @@ class Gate:
                 continue
             last = payload(res)
             if last.get("status") != "pending":
+                self.decision(rid, last.get("status"))
                 return True, last
             waited = int(self.wait - (deadline - time.monotonic()))
             if not self.quiet:
@@ -303,6 +348,33 @@ class Gate:
             bits.append(str(data["hint"]))
         err(" | ".join(bits))
         return data, code
+
+
+_LEGACY_WITHHELD_NOTICE = (
+    "Keywright withheld this tool result because inspection could not safely deliver it. "
+    "The tool already ran; withholding does not undo its effects. Do not automatically retry. "
+    "Ask the administrator to review the result-inspection findings in the audit log."
+)
+
+
+def _operation_event(tool: str, result, data: dict[str, Any]) -> str:
+    if tool == "doordash_shop" and data.get("stage") == "outcome_unknown":
+        return "operation.unknown"
+    if not result.is_error:
+        return "operation.completed"
+    # Inspection can block delivery after the tool ran. The report is reserved MCP metadata,
+    # not part of the payload returned to the caller.
+    meta = getattr(result, "meta", None)
+    report = meta.get("keywright_result_inspection") if isinstance(meta, dict) else None
+    if isinstance(report, dict) and report.get("delivery") == "withheld":
+        return "operation.withheld"
+    # Without metadata, only recognize the exact legacy notice. Text alone cannot prove
+    # that the tool ran or that Keywright withheld the result.
+    if report is None and PROXY_SEP in tool and not getattr(result, "structured_content", None):
+        content = getattr(result, "content", None)
+        if content and getattr(content[0], "text", None) == _LEGACY_WITHHELD_NOTICE:
+            return "operation.unknown"
+    return "operation.failed"
 
 
 def _reissue_hint(data: dict[str, Any]) -> str:
@@ -514,6 +586,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         data = payload(gate.call("access_status", {"request_id": args.request_id, "wait_seconds": 0}, read_timeout=30))
     except TransportError as e:
         return _fail(f"could not reach the broker ({e})", EXIT_TRANSPORT)[1]
+    gate.decision(args.request_id, data.get("status"))
     if data.get("status") == "pending" and args.wait > 0:
         gate.wait = args.wait
         _, data = gate._poll(args.request_id, data.get("notified"))
@@ -574,7 +647,7 @@ def cmd_work(args: argparse.Namespace) -> int:
         fields["repository_id"] = args.task_id
     elif args.task_id:
         return _usage("this work action does not take a task ID")
-    names = {"boards": "work_list_boards", "list": "work_list_tasks", "get": "work_get_task",
+    names = {"boards": "work_list_boards", "destinations": "work_list_task_destinations", "list": "work_list_tasks", "get": "work_get_task",
              "create": "work_create_task", "update": "work_update_task", "comment": "work_comment_task",
              "repositories": "work_list_repositories", "repository": "work_get_repository",
              "locations": "work_list_locations", "context": "work_get_location_context",
@@ -589,6 +662,16 @@ def cmd_work(args: argparse.Namespace) -> int:
     if not args.json:
         sys.stdout.write(json.dumps(data, indent=2) + "\n")
     return emit(data, code, args.json)
+
+
+def cmd_email(args: argparse.Namespace) -> int:
+    gate = Gate(args)
+    arguments = {k: getattr(args, k) for k in ("project", "message_id", "limit") if getattr(args, k, None) is not None}
+    if args.reason:
+        arguments["_reason"] = args.reason
+    data, code = gate.gated(f"{args.resource}{PROXY_SEP}email_{args.action}", arguments)
+    # Keep untrusted mail JSON-escaped even on a terminal.
+    return emit(data, code, gate.as_json or code == EXIT_OK)
 
 
 def cmd_shop(args: argparse.Namespace) -> int:
@@ -711,8 +794,10 @@ def cmd_logout(args: argparse.Namespace) -> int:
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
-    from .setup import check, claude_code, codex
+    from .setup import check, claude_code, codex, hermes
 
+    if args.target == "hermes":
+        return hermes.apply(dry_run=args.dry_run, uninstall=args.uninstall)
     if args.target == "check":
         return check.run(profile_name=args.profile)
     if args.target == "claude-code":
@@ -732,6 +817,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
             url = config.load(args.profile).mcp_url
         return codex.apply(mcp=args.mcp, url=url, dry_run=args.dry_run)
     if args.target == "uninstall":
+        if hermes.installed() and hermes.apply(uninstall=True, dry_run=args.dry_run):
+            return EXIT_FAILED
         claude_code.uninstall(keep_config=args.keep_config, dry_run=args.dry_run)
         codex.uninstall(dry_run=args.dry_run)
         if not args.keep_config and not args.dry_run:
@@ -807,6 +894,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_work(args)
         if args.cmd == "run":
             return cmd_run(args, rest)
+        if args.cmd == "email":
+            return cmd_email(args)
         if args.cmd == "shop":
             return cmd_shop(args)
         if args.cmd == "put":

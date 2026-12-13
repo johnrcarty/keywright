@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import datetime
 
 import httpx
 import pytest
@@ -70,6 +71,9 @@ async def test_approval_roundtrip_via_ui(live_server, seeded, fake_ssh):
         # same call again reuses the pending request (no duplicate)
         p2 = payload(await client.call_tool("ssh_run", {"host": "nvr", "command": "docker ps", "wait_seconds": 0}))
         assert p2["request_id"] == rid
+        pending = payload(await client.call_tool("access_status", {"request_id": rid}))
+        assert p.get("expires_at") and datetime.fromisoformat(p["expires_at"]).tzinfo
+        assert p["expires_at"] == p2["expires_at"] == pending["expires_at"]
 
         # human approves "once" from the admin UI
         async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}) as http:
@@ -125,6 +129,7 @@ async def test_deny_and_decision_link(live_server, seeded, fake_ssh):
         p = payload(await client.call_tool("access_request", {"patterns": ["ssh/nvr/exec/rm"], "reason": "cleanup",
                                                               "wait_seconds": 0}))
         assert p["status"] == "pending"
+        assert p.get("expires_at") and datetime.fromisoformat(p["expires_at"]).tzinfo
         link = approvals.decision_links(p["request_id"])["deny"]
         path = "/d/" + link.split("/d/", 1)[1]
         async with httpx.AsyncClient(base_url=live_server, headers={"Origin": live_server}) as http:
@@ -153,10 +158,10 @@ async def test_admin_pages_render(live_server, seeded):
         # add a rule
         r = await http.post("/ui/policies", data={"pattern": "ssh/nvr/exec/uptime", "effect": "allow"})
         assert "ssh/nvr/exec/uptime" in r.text
-        # switch notifier to webhook via the settings form and probe
+        # Validate an unsaved webhook draft without claiming delivery was tested.
         r = await http.post("/ui/settings/notifications/probe", data={"driver": "webhook", "url": "http://hook.test/x",
                                                                        "format": "json", "buttons": ["once", "deny"]})
-        assert "Probe OK" in r.text
+        assert "Settings valid" in r.text and "Delivery has not been tested" in r.text
         r = await http.post("/ui/settings/notifications", data={"driver": "log"})
         assert "Log only" in r.text
 

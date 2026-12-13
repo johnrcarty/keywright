@@ -1,0 +1,87 @@
+{% extends "base.html" %}{% block title %}Approvals{% endblock %}{% block body %}
+{% include "_approvals_style.html" %}
+<h1>Approvals</h1>
+<nav class="approval-tabs" aria-label="Approval views">
+{% for value, label in [('pending','Needs approval'),('active','Active'),('history','History')] %}<a href="/ui/approvals{{ '?tab=' ~ value if value != 'pending' else '' }}" {% if tab == value %}aria-current="page"{% endif %}>{{ label }} <span class="pill">{{ counts[value] }}</span></a>{% endfor %}
+</nav>
+<form method="get" action="/ui/approvals" class="card approval-filters">
+<input type="hidden" name="tab" value="{{ tab }}">
+<div class="field"><label for="approval-agent">Agent</label><select id="approval-agent" name="agent"><option value="">All agents</option>{% for a in agents %}<option value="{{ a.id }}" {{ 'selected' if filters.agent == a.id }}>{{ a.name }}</option>{% endfor %}</select></div>
+<div class="field"><label for="approval-resource">Resource</label><select id="approval-resource" name="resource"><option value="">All resources</option>{% for r in resources %}<option value="{{ r.id }}" {{ 'selected' if filters.resource == r.id }}>{{ r.name }} · {{ r.kind|upper }}</option>{% endfor %}</select></div>
+{% if tab == 'history' %}<div class="field"><label for="approval-outcome">Decision</label><select id="approval-outcome" name="outcome"><option value="">All decisions</option>{% for state in ['pending','approved','denied','expired'] %}<option value="{{ state }}" {{ 'selected' if filters.outcome == state }}>{{ state|capitalize }}</option>{% endfor %}</select></div>
+<div class="field"><label for="approval-start">From</label><input id="approval-start" type="date" name="start" value="{{ filters.start }}"></div><div class="field"><label for="approval-end">Through</label><input id="approval-end" type="date" name="end" value="{{ filters.end }}"></div>{% endif %}
+<button class="btn">Filter</button><a class="btn" href="/ui/approvals?tab={{ tab }}">Clear</a>
+</form>
+{% if tab == 'pending' %}
+<script id="approval-pending-state" type="application/json">{{ pending_ids|tojson }}</script>
+<div id="approval-pending">{% for req in rows %}{% with next=return_to %}{% include "_request_card.html" %}{% endwith %}{% else %}<div class="card mut">Nothing needs approval.</div>{% endfor %}</div>
+{% elif tab == 'active' %}
+<div id="approval-active" aria-label="Active approvals">
+{% if counts.active and not filters.agent and not filters.resource %}<form method="post" action="/ui/grants/revoke-all" onsubmit="return confirm('Revoke all active temporary approvals for every agent? Standing rules and running operations remain.')" class="toolbar"><input type="hidden" name="next" value="{{ return_to }}"><button class="btn bad sm">Revoke all active approvals</button></form>{% endif %}
+{% include "_active_approvals.html" %}</div>
+{% else %}
+{% for item in history_rows %}{% set req = item.request %}<article class="card" data-approval="{{ req.id }}">
+<div class="approval-agent-head"><b>{{ req.agent.name }}</b><span class="pill {{ req.status }}">{{ req.status|capitalize }}</span></div>
+<div class="approval-target">{{ item.resources|join(' · ') }}</div>
+<div class="approval-meta"><time datetime="{{ req.created_at.isoformat() }}">{{ req.created_at.strftime('%b %d, %H:%M') }} UTC</time><span>{{ item.resource_count }} resource{{ '' if item.resource_count == 1 else 's' }}</span>{% if item.operation_count %}<span>{{ item.operation_count }} operation{{ '' if item.operation_count == 1 else 's' }}</span>{% endif %}{% if req.status == 'approved' or item.rules %}<b>{{ item.state }}</b><span>{{ item.label }}</span>{% endif %}</div>
+{% if req.reason %}<p class="approval-reason">{{ req.reason }}</p>{% endif %}
+{% if req.deny_reason %}<p class="small">Denial reason: {{ req.deny_reason }}</p>{% endif %}
+{% if item.operations %}<details class="approval-details"><summary>View {{ item.operation_count }} operation{{ '' if item.operation_count == 1 else 's' }}</summary>{% for pats, op in item.operations %}<div class="approval-operation mono">{{ operation_line(op) }}</div>{% endfor %}</details>{% endif %}
+<div class="approval-actions"><a class="btn sm" href="/ui/requests/{{ req.id }}">{{ 'Review' if req.status == 'pending' else 'View decision and activity' }}</a>{% if item.active %}<form method="post" action="/ui/requests/{{ req.id }}/revoke"><input type="hidden" name="next" value="{{ return_to }}"><button class="btn sm">Revoke approval{% if item.resource_count > 1 %} · {{ item.resource_count }} resources{% endif %}</button></form>{% endif %}{% if item.rules %}<a class="btn sm" href="/ui/policies">Manage standing rule</a>{% endif %}</div>
+</article>{% else %}<div class="card mut">No matching approvals.</div>{% endfor %}
+{% endif %}
+{% if tab != 'active' %}<nav class="approval-pagination" aria-label="Approval history pages"><span>{{ total }} decision{{ '' if total == 1 else 's' }} · Page {{ page }} of {{ pages }}</span><div>{% if page > 1 %}<a class="btn sm" href="{{ previous_url }}">Previous</a>{% endif %}{% if page < pages %}<a class="btn sm" href="{{ next_url }}">Next</a>{% endif %}</div></nav>{% endif %}
+{% endblock %}
+{% block scripts %}{% include "_expiry_script.html" %}{% include "_approval_refresh.html" %}
+<script>
+(function () {
+  var changed = false;
+  document.addEventListener('input', function () { changed = true; });
+  function detailKey(detail) {
+    var owner = detail.closest('[data-request], [data-approval], section[aria-label]');
+    return (owner && (owner.dataset.request || owner.dataset.approval || owner.getAttribute('aria-label')) || '')
+      + ':' + (detail.querySelector('summary') || {}).textContent;
+  }
+  setInterval(function () {
+    if (document.visibilityState !== 'visible') return;
+    fetch(location.href, {credentials: 'same-origin'}).then(function (r) { return r.ok ? r.text() : null; }).then(function (html) {
+      if (!html || document.visibilityState !== 'visible') return;
+      var fresh = new DOMParser().parseFromString(html, 'text/html').getElementById('main');
+      var main = document.getElementById('main');
+      if (!fresh || !main) return;
+      var active = main.querySelector('#approval-active'), newActive = fresh.querySelector('#approval-active');
+      if (active && newActive) window.replaceApprovalRegion(active, newActive.innerHTML);
+      var pendingState = fresh.querySelector('#approval-pending-state');
+      var pendingIds = pendingState ? JSON.parse(pendingState.textContent) : [];
+      // Even an edited decision must stop offering actions once another device resolved it.
+      main.querySelectorAll('[data-request]').forEach(function (card) {
+        if (pendingIds.indexOf(card.dataset.request) !== -1 || card.dataset.resolved) return;
+        card.dataset.resolved = 'true';
+        card.querySelectorAll('button, input, select').forEach(function (control) { control.disabled = true; });
+        var note = document.createElement('p');
+        note.className = 'tile-resolved';
+        note.setAttribute('role', 'status');
+        note.textContent = 'No longer pending. ';
+        var link = document.createElement('a');
+        link.href = '/ui/requests/' + encodeURIComponent(card.dataset.request);
+        link.textContent = 'View decision';
+        note.appendChild(link);
+        card.appendChild(note);
+      });
+      var tabs = main.querySelector('.approval-tabs'), newTabs = fresh.querySelector('.approval-tabs');
+      if (tabs && newTabs) tabs.querySelectorAll('.pill').forEach(function (pill, index) {
+        var freshPill = newTabs.querySelectorAll('.pill')[index];
+        if (freshPill) pill.textContent = freshPill.textContent;
+      });
+      if (active && newActive) return;
+      // Preserve drafts and focus. Expanded read-only details survive a refresh by identity.
+      if (changed || (document.activeElement && document.activeElement !== document.body)) return;
+      var open = Array.from(main.querySelectorAll('details[open]')).map(detailKey);
+      main.replaceChildren.apply(main, Array.from(fresh.childNodes));
+      main.querySelectorAll('details').forEach(function (detail) {
+        if (open.indexOf(detailKey(detail)) !== -1) detail.open = true;
+      });
+    }).catch(function () {});
+  }, 15000);
+})();
+</script>{% endblock %}
