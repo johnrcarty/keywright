@@ -404,6 +404,11 @@ async def approvals_page(request: Request, tab: str = "pending", agent: str = ""
                   return_to=current_url)
 
 
+def _passkeys_enabled(request: Request) -> bool:
+    state = getattr(request.scope.get("app"), "state", None)
+    return bool(getattr(state, "approval_origin", None))
+
+
 @router.get("/ui/requests/{rid}", response_class=HTMLResponse, dependencies=[Depends(auth.require_admin)])
 async def request_detail(request: Request, rid: str):
     async with session() as db:
@@ -424,7 +429,12 @@ async def request_detail(request: Request, rid: str):
         timeline = [e for e in events if (e.detail or {}).get("request_id") == rid
                     or rid in ((e.detail or {}).get("request_ids") or [])
                     or refs.intersection(((e.detail or {}).get("matched") or {}).values())]
-    return render(request, "request_detail.html", req=req, grants=grants, timeline=timeline, rules=rules)
+        passkey_reviews = False
+        if _passkeys_enabled(request):
+            from .approval_devices import offer_reviews
+            passkey_reviews = await offer_reviews(db, request, req)
+    return render(request, "request_detail.html", req=req, grants=grants, timeline=timeline, rules=rules,
+                  passkey_reviews=passkey_reviews)
 
 
 @router.post("/ui/requests/{rid}/decide", dependencies=[Depends(auth.require_admin)])
@@ -1274,6 +1284,7 @@ async def _settings_page(request: Request, *, notif=None, error=None, notice=Non
         jev_tally = await semantic.shadow_tally(db)
     driver = registry.get(notif.get("driver") or "log", registry["log"])
     return render(request, "settings.html", general=general, notif=notif, drivers=registry, driver=driver,
+                  passkeys_enabled=_passkeys_enabled(request),
                   error=error, notice=notice, notifier=manager, default_buttons=DEFAULT_BUTTONS,
                   jev=jev, jev_tally=jev_tally, jev_configured=semantic.configured(),
                   jev_trust_selectable=semantic.TRUST_SELECTABLE)

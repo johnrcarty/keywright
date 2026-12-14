@@ -29,11 +29,15 @@ async def db(_data_dir, tmp_path):
     from keywright_server import db as dbm
     from keywright_server import settings_store
     from keywright_server.config import settings
+    from keywright_server.web import auth
 
     path = tmp_path / "t.db"
     settings.public_url = "http://gk.test"
     await dbm.reset_for_tests(f"sqlite+aiosqlite:///{path}")
     settings_store._cache.clear()
+    # Independent test brokers must not share a process-wide login budget.
+    auth._login_attempts.clear()
+    auth._global_attempts.clear()
     async with dbm.session() as s:
         yield s
 

@@ -34,6 +34,8 @@ class Settings:
     port: int = field(default_factory=lambda: int(env("PORT", "8700")))
     # Used to build links in notifications. Configurable in the UI too (settings.public_url wins).
     public_url: str = field(default_factory=lambda: env("PUBLIC_URL", ""))
+    # Separate, fixed relying party for the optional passkey pilot. Never inferred from Host.
+    approval_origin: str = field(default_factory=lambda: env("APPROVAL_ORIGIN") or "")
     # Reverse proxies whose X-Forwarded-Proto/Host/For headers are trusted (comma-separated IPs,
     # CIDRs or "*"). Empty keeps uvicorn's loopback-only default. Behind TLS-terminating proxies
     # this must name the proxy, or the app sees itself as http:// and rejects browser form posts.

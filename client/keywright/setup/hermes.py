@@ -47,6 +47,16 @@ config_schema:
     default: ""
     label: Keywright broker URL
     description: Trusted HTTPS origin for review links, e.g. https://broker.example.org (no credentials).
+  passkey_actions:
+    type: bool
+    default: false
+    label: Passkey decision shortcuts
+    description: Only for a passkey-enabled HTTPS broker. Confirm each choice separately in Keywright.
+  local_notices:
+    type: bool
+    default: false
+    label: Local chat notices (Hermex pilot)
+    description: Also post a review link for local chat viewers. Requires in-process Hermes and HTTPS.
 """,
     }
 

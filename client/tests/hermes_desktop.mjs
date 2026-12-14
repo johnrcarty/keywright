@@ -45,6 +45,18 @@ test('only valid pending requests get a safe, unsigned review link', () => {
   }
 })
 
+test('passkey shortcuts are opt-in review intents and never authorization URLs', () => {
+  const view = values => plugin.cardView({...row, passkeys:true, ...values}, 100)
+  assert.deepEqual(view({}).actions, [
+    { label: 'Allow once…', url: 'https://broker.example.org/ui/requests/req_test/confirm/once' },
+    { label: 'Deny…', url: 'https://broker.example.org/ui/requests/req_test/confirm/deny' }
+  ])
+  for (const attrs of [{passkeys:undefined}, {passkeys:'true'}, {kind:'access_request'},
+    {origin:''}, {origin:'http://localhost'}, {expires:99}, {event:'approval.approved'}]) {
+    assert.ok(!view(attrs)?.actions?.length)
+  }
+})
+
 test('local wait end is not broker expiry; terminal and stale cards cannot authorize', () => {
   assert.equal(typeof plugin.cardView, 'function')
   const view = (attrs, now) => plugin.cardView({...row, ...attrs}, now)

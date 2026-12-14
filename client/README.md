@@ -88,6 +88,32 @@ restore a pending card; restarting it clears the cards. Observed outcomes show f
 After `--no-wait` or a timeout, `kw status <request_id>` in the same chat can update the card;
 it never executes the operation. If no card appears, use the normal broker UI or notification.
 
+### Phase 3 pilot: Hermex notices and passkey review
+
+These options require the pilot build, not just the original 0.0.3 release. In **Keywright**
+plugin settings, configure the matching HTTPS broker URL above. Both switches default to off:
+
+- **Local chat notices (Hermex pilot)** (`local_notices`): for a local POSIX terminal on a
+  gateway with in-process `post_message`, show a Keywright review link in the originating
+  chat and update that notice when the CLI reports a decision or outcome. The link goes to
+  the normal admin review, so this option also works without a passkey-enabled broker.
+- **Passkey decision shortcuts** (`passkey_actions`): only enable for a passkey-enabled
+  broker. Adds **Allow once…** and **Deny…** to Desktop SSH command cards. Each opens a
+  separate review in the browser, not a signed action. Ineligible requests fall back to
+  ordinary review. The standard **Review in Keywright** link remains available.
+
+Hermex is a native iOS client, not the Desktop composer. The notice targets Hermex connected
+to the Hermes Webapp gateway; it is not a native approval card, a push alert, or support for
+legacy Web UI connections. Other attached clients of the same chat can see it too, including
+as an app-wide toast in Desktop when another chat has focus. Delivery is
+best effort: the gateway must bind the local conversation when it starts the terminal, and
+the request must arrive while that short-lived binding is available. Host-isolated plugins
+cannot post these notices on the tested Hermes version. **Do not weaken isolation** for this
+pilot. Keep normal broker notifications enabled. A disconnected client may miss an update or
+show an old link; the broker page is authoritative.
+
+See the [pilot guide](../docs/HERMES_APPROVALS.md) for broker setup, scope and verification.
+
 ### Local events
 
 On POSIX each notification is one nonblocking Unix datagram to `KW_EVENT_SOCKET`. Version 1

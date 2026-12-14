@@ -126,7 +126,7 @@ def decide(
             return False
         if req and req.session_id and req.session_id != session_id:
             return False
-        return discovery or operation_matches(grant_constraints(g, req), op)
+        return discovery or operation_matches(grant_constraints(g, req), op, for_allow=True)
 
     to_consume: list[Grant] = []
     for path in required:
@@ -161,7 +161,7 @@ def decide(
             v.missing.append(path)
             continue
         allow = [p for p in policies if p.effect == "allow" and allow_matches(p.pattern, path)
-                 and (discovery or operation_matches(p.constraints, op))]
+                 and (discovery or operation_matches(p.constraints, op, for_allow=True))]
         if allow:
             v.matched[path] = f"policy:{allow[0].id}"
             v.bound[path] = constraint_label(allow[0].constraints)

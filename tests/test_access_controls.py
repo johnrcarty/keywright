@@ -23,6 +23,12 @@ def operation(target, command="docker logs api", user="deploy"):
     return {"host": target.name, "resource_id": target.id, "command": command, "user": user}
 
 
+def capture_operation(target, user="deploy"):
+    from keywright_server.mcp_server import _capture_operation
+
+    return _capture_operation(target, "docker logs api", user, target, "/tmp/logs", "deploy", False)
+
+
 @pytest.mark.parametrize("scope", ["once", "ttl15", "ttl30", "ttl", "session", "always"])
 async def test_exact_operation_is_independent_of_duration(db, agent, target, scope):
     detail = operation(target)
@@ -40,12 +46,44 @@ async def test_exact_operation_is_independent_of_duration(db, agent, target, sco
         assert (grant.expires_at - req.decided_at).total_seconds() == approvals.TTL_PRESETS[scope]
 
 
+@pytest.mark.parametrize("scope", ["once", "always"])
+async def test_exact_command_does_not_allow_capture_to_permitted_destination(db, agent, target, scope):
+    from keywright_server.mcp_server import _run_operation
+
+    run_paths, run = _run_operation(target, "docker logs api", "ops")
+    paths, capture = capture_operation(target, user="ops")
+    db.add(Policy(pattern="ssh/prod/put/tmp/logs", effect="allow"))
+    req = await approvals.create(db, agent, None, run_paths, "inspect", run)
+    await approvals.decide(db, req.id, scope, via="ui")
+
+    verdict = await policy.evaluate(db, agent, None, paths, operation=capture)
+    assert verdict.status == "pending" and verdict.missing == run_paths
+    assert (await policy.evaluate(db, agent, None, run_paths, operation=run)).allowed
+
+
+async def test_active_batch_does_not_show_spent_capture_as_covered_by_run(db, agent, target):
+    from keywright_server.mcp_server import _run_operation
+
+    run_paths, run = _run_operation(target, "docker logs api", "deploy")
+    paths, capture = capture_operation(target)
+    db.add(Policy(pattern="ssh/prod/put/tmp/logs", effect="allow"))
+    # Only the source permission is missing for each operation.
+    detail = {"operations": [{"patterns": run_paths, "operation": op} for op in (run, capture)]}
+    req = await approvals.create(db, agent, None, run_paths, "inspect and save", detail)
+    await approvals.decide(db, req.id, "once", via="ui")
+    assert (await policy.evaluate(db, agent, None, paths, operation=capture)).allowed
+    view = await access_view.overview(db)
+    assert view["access_agents"][0]["leases"][0]["operations"] == [(run_paths, run)]
+
+
 @pytest.mark.parametrize("scope", ["ttl30", "session", "always"])
 async def test_pattern_choice_still_binds_remote_account_and_target(db, agent, target, scope):
     req = await approvals.create(db, agent, "run-1", ["ssh/prod/exec/docker/logs"], "debug", operation(target))
     await approvals.decide(db, req.id, scope, via="ui", extent="patterns")
     assert (await policy.evaluate(db, agent, "run-1", req.patterns,
                                   operation=operation(target, "docker logs database"))).allowed
+    _, capture = capture_operation(target)
+    assert (await policy.evaluate(db, agent, "run-1", req.patterns, operation=capture)).allowed
     assert not (await policy.evaluate(db, agent, "run-1", req.patterns,
                                       operation=operation(target, user="root"))).allowed
     replacement = {**operation(target), "resource_id": "replacement"}
@@ -72,6 +110,11 @@ async def test_exact_permanent_deny_and_temporary_denial(db, agent, target):
     req = await approvals.create(db, agent, None, ["ssh/prod/exec/docker/logs"], "debug", detail)
     await approvals.decide(db, req.id, "deny_always", via="ui")
     assert (await policy.evaluate(db, agent, None, req.patterns, operation=detail)).status == "deny"
+    paths, capture = capture_operation(target)
+    assert (await policy.evaluate(db, agent, None, paths, operation=capture)).denied == req.patterns
+    blocked = await approvals.create(db, agent, None, paths, "save logs", capture)
+    with pytest.raises(ValueError, match="standing deny"):
+        await approvals.decide(db, blocked.id, "once", via="ui")
     changed = operation(target, "docker logs other")
     assert (await policy.evaluate(db, agent, None, req.patterns, operation=changed)).allowed
     # The cooldown is per pattern: a reworded command does not re-prompt the human.

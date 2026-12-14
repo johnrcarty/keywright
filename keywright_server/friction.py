@@ -92,8 +92,12 @@ def _new_group(agent_id, tool, detail, agents, resources):
             "evidence": None, "suggestion": None, "hazard_history": False}
 
 
+def _human_decision(req):
+    return req.decided_via in HUMAN_CHANNELS or (req.decided_via or "").startswith("passkey:dev_")
+
+
 def _eligible(req, ev, at):
-    if req.status != "approved" or req.decided_via not in HUMAN_CHANNELS or req.decided_at is None:
+    if req.status != "approved" or not _human_decision(req) or req.decided_at is None:
         return False
     if not req.created_at <= req.decided_at <= at or req.decision_scope not in {"once", "ttl", "session"}:
         return False
@@ -177,12 +181,12 @@ async def report(db, start, end, *, agent_id=""):
         if status == "pending" and req.expires_at is not None and req.expires_at <= at:
             status = "expired"
         if status == "approved":
-            status = "human_approved" if req.decided_via in HUMAN_CHANNELS else "other_approved"
+            status = "human_approved" if _human_decision(req) else "other_approved"
         group["statuses"][status] += 1
         totals[status] += 1
         totals["requests"] += 1
         group["requests"].append({"id": req.id, "status": status, "at": req.created_at})
-        if req.status in {"approved", "denied"} and req.decided_via in HUMAN_CHANNELS:
+        if req.status in {"approved", "denied"} and _human_decision(req):
             if req.decided_at is not None and req.created_at <= req.decided_at <= at:
                 seconds = (req.decided_at - req.created_at).total_seconds()
                 group["waits"].append(seconds); waits.append(seconds)
@@ -228,7 +232,7 @@ async def save_proposal(db, proposal):
         current = list((await db.scalars(select(Policy).where(
             Policy.agent_id == candidate.agent_id, Policy.pattern == candidate.pattern,
             Policy.effect == "allow"))).all())
-        if any(operation_matches(p.constraints, candidate.constraints) for p in current):
+        if any(operation_matches(p.constraints, candidate.constraints, for_allow=True) for p in current):
             continue
         db.add(Policy(agent_id=candidate.agent_id, pattern=candidate.pattern, effect="allow",
                       constraints=candidate.constraints, request_id=candidate.request_id,

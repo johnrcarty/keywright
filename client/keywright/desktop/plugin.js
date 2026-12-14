@@ -54,9 +54,14 @@ export function cardView(row, now) {
   const left = (expires || wait) - now
   const timer = left > 0 ? `${expires ? 'Expires in' : 'CLI wait'} ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : ''
   const waitNote = wait && wait <= now ? 'CLI wait ended.' : row.wait_until === 0 ? 'CLI not waiting.' : ''
-  const note = [waitNote, !url ? 'No matching broker configured. Review in the Keywright dashboard.' : '']
+  const actions = row.passkeys === true && kind === 'ssh_run' && url.startsWith('https://') ? [
+    { label: 'Allow once…', url: `${url}/confirm/once` },
+    { label: 'Deny…', url: `${url}/confirm/deny` }
+  ] : []
+  const note = [waitNote, actions.length ? 'Confirm your choice with a passkey in Keywright.' : '',
+    !url ? 'No matching broker configured. Review in the Keywright dashboard.' : '']
     .filter(Boolean).join(' ')
-  return { title: 'Approval required', icon: 'lock', tone: 'yellow', detail, note, timer, url }
+  return { title: 'Approval required', icon: 'lock', tone: 'yellow', detail, note, timer, url, actions }
 }
 
 const line = { display: 'flex', alignItems: 'center', gap: '6px 10px', flexWrap: 'wrap' }
@@ -67,8 +72,11 @@ function Card({ ctx, row, view, dismiss }) {
   const { title, icon, tone, note, detail, timer, url } = view
   const color = `var(--ui-${tone})`
   const brokerUrl = reviewUrl(row.origin, row.request_id)
-  const open = async () => {
-    if (cardView(row, seconds())?.url === url) setFailed(!await ctx.os.openExternal(url))
+  const open = async destination => {
+    const live = cardView(row, seconds())
+    if (live?.url && (destination === live.url || live.actions.some(action => action.url === destination))) {
+      setFailed(!await ctx.os.openExternal(destination))
+    }
   }
   return jsxs('section', {
     'aria-label': `Keywright: ${title}`,
@@ -89,9 +97,12 @@ function Card({ ctx, row, view, dismiss }) {
           jsxs('div', { style: muted, children: [jsx('code', { children: row.request_id }),
             brokerUrl ? ` · ${new URL(brokerUrl).host}` : ` · ${row.broker.slice(0, 10)}`] })
         ] }),
-        url && jsxs(Button, { type: 'button', size: 'sm', title: url, onClick: open,
+        url && jsxs(Button, { type: 'button', size: 'sm', title: url, onClick: () => open(url),
           children: ['Review in Keywright', jsx(Codicon, { name: 'link-external', 'aria-hidden': true })] })
       ] }),
+      !!view.actions?.length && jsx('div', { style: { ...line, marginTop: 8 }, children:
+        view.actions.map(action => jsx(Button, { type: 'button', size: 'sm', title: action.url,
+          onClick: () => open(action.url), children: action.label }, action.label)) }),
       note && jsx('div', { style: { ...muted, marginTop: 5 }, children: note }),
       failed && url && jsx('div', { role: 'alert', style: muted, children: `Open in your browser: ${url}` })
     ]

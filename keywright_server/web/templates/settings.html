@@ -1,5 +1,6 @@
 {% extends "base.html" %}{% block title %}Settings{% endblock %}{% block body %}
 <h1>Settings</h1>
+{% if passkeys_enabled %}<p><a href="/ui/approval-devices">Manage approval passkeys</a></p>{% endif %}
 <div class="card"><h2 style="margin-top:0">General</h2>
 <form method="post" action="/ui/settings/general">
 <label for="setting-public_url">Public URL (used in notification links and enrol commands)</label><input type="url" id="setting-public_url" name="public_url" value="{{ general.public_url }}" placeholder="http://keywright.lan:8700">

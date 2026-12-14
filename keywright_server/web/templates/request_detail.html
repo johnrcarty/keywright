@@ -15,6 +15,14 @@
 <tr role="row"><th scope="row" role="rowheader">Permission patterns</th><td role="cell">{% include "_patterns.html" %}</td></tr>
 </tbody></table>
 {% if req.detail.checkout or req.detail.shopping_session %}</details>{% endif %}
+{% if passkey_reviews %}
+<h2>Confirm with a passkey</h2>
+<div class="row">
+<a class="btn" href="/ui/requests/{{ req.id }}/confirm/once">Review allow once with passkey</a>
+<a class="btn" href="/ui/requests/{{ req.id }}/confirm/deny">Review denial with passkey</a>
+</div>
+<h2>Standard decision</h2>
+{% endif %}
 {% if req.status == 'pending' %}<div style="margin-top:12px">{% with next='/ui/requests/' ~ req.id, in_detail=True %}{% include "_decide.html" %}{% endwith %}</div>{% endif %}
 <details style="margin-top:16px"><summary>Request details</summary>
 <table class="detail-table" role="table"><tbody role="rowgroup">

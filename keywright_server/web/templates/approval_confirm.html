@@ -1,0 +1,21 @@
+{% extends "base.html" %}{% block title %}Confirm {{ req.id }}{% endblock %}{% block body %}
+<p><a href="/ui/requests/{{ req.id }}">← Standard review</a></p>
+<h1>{{ 'Allow this command once?' if choice == 'once' else 'Deny this request?' }}</h1>
+<div class="card">
+<p><strong>{{ req.agent.name }}</strong> · <code>{{ req.id }}</code></p>
+{% if req.reason %}<p>Agent’s reason: <bdi>{{ req.reason }}</bdi></p>{% endif %}
+<div>SSH destination: <code><bdi>{{ destination }}</bdi></code></div>
+{% with constraints=req.detail %}{% include "_constraints.html" %}{% endwith %}
+<p>Requested permissions</p>{% include "_patterns.html" %}
+<p class="small mut">Session: <code>{{ req.session_id or 'No session ID' }}</code><br>Expires {{ req.expires_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC</p>
+{% if req.semantic %}{% include "_semantic.html" %}{% endif %}
+</div>
+<div class="card">
+{% if paired %}
+<p>{{ 'Each listed permission can be used once, for the exact command and account shown. This is not a session grant.' if choice == 'once' else 'No access will be granted. Equivalent requests are suppressed for 10 minutes.' }}</p>
+<button type="button" class="btn {{ 'ok' if choice == 'once' else 'bad' }}" data-passkey="{{ choice }}" data-revision="{{ revision }}">{{ 'Allow once' if choice == 'once' else 'Deny' }} with passkey</button>
+<p role="status" id="passkey-status"></p>
+{% else %}<p>Register a passkey on a trusted device before using this option.</p><a class="btn" href="/ui/approval-devices">Manage passkeys</a>{% endif %}
+</div>
+{% endblock %}
+{% block scripts %}{% if paired %}<script src="/assets/approval_devices.js"></script>{% endif %}{% endblock %}

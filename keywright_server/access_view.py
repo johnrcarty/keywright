@@ -31,7 +31,8 @@ def approval_summary(req, grants, rules, at, *, active_only=False) -> dict:
     active = [g for g in grants if g.is_active(at, g.session_id)]
     if active_only:
         ops = [(pats, op) for pats, op in ops if all(
-            any(covers(g.pattern, path) and operation_matches(grant_constraints(g, req), op) for g in active)
+            any(covers(g.pattern, path) and operation_matches(grant_constraints(g, req), op, for_allow=True)
+                for g in active)
             for path in (pats or req.patterns))]
     if active:
         state = "Active"

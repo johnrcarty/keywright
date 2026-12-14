@@ -149,6 +149,9 @@ def create_app() -> FastAPI:
     app.add_middleware(BrowserSecurityHeaders)
     app.mount("/assets", StaticFiles(directory=Path(__file__).parent / "assets"), name="assets")
     app.include_router(admin.router)
+    if settings.approval_origin:
+        from . import approval_devices
+        approval_devices.install(app, settings.approval_origin)
     from . import work_ui
     app.include_router(work_ui.router)
     from . import repositories_ui

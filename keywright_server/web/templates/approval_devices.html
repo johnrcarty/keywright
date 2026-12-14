@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block title %}Approval passkeys{% endblock %}{% block body %}
+<p><a href="/ui/settings">← Settings</a></p>
+<h1>Approval passkeys</h1>
+<div class="card">
+<p>Register a passkey on a trusted device you control, separate from the agent. You’ll still sign in to Keywright to review requests. Your device verifies you for each passkey decision.</p>
+<p class="help">A passkey may sync between devices. Revoking it here disables all copies for new decisions. It does not revoke existing grants or replace other approval methods.</p>
+<button type="button" class="btn p" data-passkey="pair">Register a passkey</button>
+<p role="status" id="passkey-status"></p>
+</div>
+<h2>Active passkeys</h2>
+{% for device in devices %}
+<div class="card row"><div class="grow"><code>{{ device.id }}</code><div class="small mut">Registered {{ device.created_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC</div></div>
+<form method="post" action="/ui/approval-devices/{{ device.id }}/revoke"><button class="btn bad" onclick="return confirm('Revoke this passkey and all synced copies?')">Revoke</button></form></div>
+{% else %}<p>No passkeys registered.</p>{% endfor %}
+{% endblock %}
+{% block scripts %}<script src="/assets/approval_devices.js"></script>{% endblock %}
