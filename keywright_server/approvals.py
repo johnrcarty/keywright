@@ -12,10 +12,10 @@ from typing import Any
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from keywright.hazards import blocks
 from keywright.patterns import overlaps, resource_of
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import actions, audit, events, llm
+from . import actions, audit, events, llm, policy
 from .access import (
     binds_exactly,
     hazard_level,
@@ -26,7 +26,7 @@ from .access import (
     target_of,
 )
 from .config import settings
-from .models import AccessRequest, Agent, Grant, Policy, Resource, now
+from .models import AccessRequest, Agent, ApprovalDevice, Grant, Policy, Resource, now
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +107,36 @@ HAZARD_SCOPES = ("once", "deny", "deny_always")
 # An LLM lease is a virtual key with a lifetime and a spend ceiling. "Once" has no lifetime to give
 # it and "always" would be a key nobody minted; both wait for the LLM proxy, which meters calls.
 LLM_SCOPES = ("session", "ttl15", "ttl30", "ttl", "deny", "deny_always")
+
+
+class PasskeyRequired(ValueError):
+    def __init__(self):
+        super().__init__("This request requires a passkey. Review it in Keywright.")
+
+
+def request_targets(patterns, detail) -> set[str]:
+    # Requests can list only missing permissions. Captures can still involve a second,
+    # already-authorized connection; include both IDs and the actual batch grant paths.
+    paths = set(patterns)
+    targets = set()
+    for batch, op in operations(detail):
+        paths.update(batch or [])
+        targets.update(op[key] for key in ("resource_id", "to_resource_id") if op.get(key))
+    targets.update("/".join(pair) for path in paths if (pair := resource_of(path)))
+    return targets
+
+
+def target_filter(targets):
+    return or_(Resource.id.in_(targets), (Resource.kind + "/" + Resource.name).in_(targets))
+
+
+def guarded_target(patterns, detail):
+    return select(Resource.id).where(Resource.require_passkey.is_(True),
+                                     target_filter(request_targets(patterns, detail))).exists()
+
+
+async def requires_passkey(db, patterns, detail) -> bool:
+    return bool(await db.scalar(select(guarded_target(patterns, detail))))
 
 
 def llm_only(patterns: list[str]) -> bool:
@@ -265,6 +295,7 @@ async def decide_with_outcome(
     deny_reason: str = "",
     ttl_s: int = 3600,
     extent: str | None = None,
+    verified_device: ApprovalDevice | None = None,
 ) -> tuple[AccessRequest, bool]:
     """Return the stored request and whether this call won and committed the conditional decision."""
     if scope not in SCOPES:
@@ -284,7 +315,7 @@ async def decide_with_outcome(
         if type(ttl_s) is not int or not 60 <= ttl_s <= 3600:
             raise ValueError("Temporary access must last between 1 minute and 1 hour")
         scope = "ttl"
-    req = await db.get(AccessRequest, request_id)
+    req = await db.get(AccessRequest, request_id, populate_existing=True)
     if req is None:
         raise LookupError("no such request")
     if req.status != "pending":
@@ -332,27 +363,64 @@ async def decide_with_outcome(
         events.publish("request.decided", id=req.id, status=req.status)
         return req, False
 
+    # `via` is an audit label, never evidence of verification. Only the authenticated
+    # WebAuthn finish handler supplies a device, after claiming it in this transaction.
+    if verified_device is not None:
+        via = f"passkey:{verified_device.id}"
+    conditions = []
     if scope not in ("deny", "deny_always"):
+        if verified_device is None:
+            guarded = guarded_target(req.patterns, req.detail)
+            if await db.scalar(select(guarded)):
+                raise PasskeyRequired()
+            # Also check at the conditional write if protection changed during validation.
+            conditions.append(~guarded)
         identity = await db.get(Agent, req.agent_id, populate_existing=True)
         if identity is None or identity.disabled:
             raise ValueError("Agent is disabled or deleted")
-        resources = {r.path_prefix: r for r in (await db.execute(select(Resource))).scalars().all()}
-        policies = (await db.execute(select(Policy).where(
-            (Policy.agent_id == req.agent_id) | Policy.agent_id.is_(None)))).scalars().all()
-        for pats, _, op in bound:
+        targets = request_targets(req.patterns, req.detail)
+        rows = await db.scalars(select(Resource).where(target_filter(targets)).order_by(Resource.id)
+                                .with_for_update(read=True).execution_options(populate_existing=True))
+        resources = {r.path_prefix: r for r in rows}
+        policies = list(await db.scalars(select(Policy).execution_options(populate_existing=True).where(
+            (Policy.agent_id == req.agent_id) | Policy.agent_id.is_(None))))
+        checked = []
+        for pats, constraints, op in bound:
             for pattern in pats:
                 rp = resource_of(pattern)
                 res = resources.get("/".join(rp)) if rp else None
-                if res is None or (res.default_mode == "locked" and scope != "always"):
+                if res is None:
                     raise ValueError("Resource is missing or locked; update its rules in the admin UI")
+                if res.default_mode == "locked" and scope != "always":
+                    # A rule matching a prefix need not cover the models it would mint.
+                    models = (llm.models_for(res, [pattern])
+                              if res.kind == "llm" and res.require_passkey and verified_device else [])
+                    if not models:
+                        raise ValueError("Resource is missing or locked; update its rules in the admin UI")
+                    paths = llm.model_paths(res)
+                    for model in models:
+                        model_op = {**target_of(res), "model": model}
+                        standing, _ = policy.decide(
+                            identity, req.session_id, [paths[model]], policies=policies, grants=[],
+                            resources=resources, requests={}, at=now(), operation=model_op,
+                        )
+                        if not standing.allowed or not operation_matches(constraints, model_op, for_allow=True):
+                            raise ValueError("Resource is missing or locked; update its rules in the admin UI")
+                        # Don't turn today's model permissions into a grant for future
+                        # models or another name that normalizes to the same path.
+                        checked.append(([paths[model]], model_op, model_op))
+                else:
+                    checked.append(([pattern], constraints, op))
                 if any(p.effect == "deny" and overlaps(p.pattern, pattern)
                        and operation_matches(p.constraints, op or target_of(res))
                        for p in policies):
                     raise ValueError("A standing deny rule now covers this request")
+        bound = checked
     decided_at = now()
     changed = await db.execute(update(AccessRequest).where(
         AccessRequest.id == request_id, AccessRequest.status == "pending",
         (AccessRequest.expires_at.is_(None)) | (AccessRequest.expires_at > decided_at),
+        *conditions,
     ).values(status="denied" if scope in ("deny", "deny_always") else "approved", decided_at=decided_at,
              decision_scope=scope, decided_via=via,
              decision_options={"extent": extent, "ttl_s": 1200 if scope == "shopping20" else ttl_s if scope == "ttl" else None}
@@ -360,6 +428,8 @@ async def decide_with_outcome(
     if changed.rowcount != 1:
         await db.rollback()
         await db.refresh(req)
+        if conditions and req.status == "pending" and await requires_passkey(db, req.patterns, req.detail):
+            raise PasskeyRequired()
         return req, False
     await db.refresh(req)
     if scope in ("deny", "deny_always"):

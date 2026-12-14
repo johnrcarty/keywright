@@ -26,6 +26,7 @@ from . import (
     inventory_mcp,
     knowledge,
     knowledge_mcp,
+    llm,
     mcp_proxy,
     nudges,
     policy,
@@ -395,6 +396,24 @@ async def on_call_tool(ctx, params: types.CallToolRequestParams) -> types.CallTo
         return _error("unknown_tool", name=name)
 
 
+async def _missing_leases(db, agent, matched):
+    """Standing access alone cannot supply a new key for a guarded gateway."""
+    standing = {p for p, source in matched.items() if p.startswith("llm/") and not source.startswith("grant:")}
+    if not standing:
+        return set()
+    missing = set()
+    for res in await db.scalars(select(Resource).where(Resource.kind == "llm", Resource.require_passkey,
+                                                        Resource.name.in_({p.split('/')[1] for p in standing}))):
+        active = {model for key in await llm.active_keys(db, res) if key.agent_id == agent.id and not key.grant_ids
+                  for model in key.models}
+        for path in standing:
+            if path.startswith(res.path_prefix + "/"):
+                models = llm.models_for(res, [path])
+                if not models or not active.issuperset(models):
+                    missing.add(path)
+    return missing
+
+
 async def _access_request(db, agent: Agent, sid: str | None, args: dict[str, Any]) -> types.CallToolResult:
     if args.get("operations") is not None:
         if args.get("patterns"):
@@ -415,18 +434,19 @@ async def _access_request(db, agent: Agent, sid: str | None, args: dict[str, Any
     reason = (args.get("reason") or "").strip()
     wait_s = min(int(args.get("wait_seconds", DEFAULT_WAIT) or 0), MAX_WAIT)
     v = await policy.evaluate(db, agent, sid, pats, consume=False)
-    if v.status == "allow":
-        return _result({"status": "approved", "note": "already allowed", "matched": v.matched})
     if v.status == "deny":
         return _error("denied", patterns=v.denied, hint="A standing deny rule covers this.")
     if v.status == "locked":
         return _error("locked", patterns=v.locked, hint="Cannot be granted from a prompt; needs a rule in the UI.")
     if v.status == "unknown":
         return _error("unknown_resource", patterns=v.unknown, hint="Call access_list_resources.")
-    missing = set(v.missing)
+    leases = await _missing_leases(db, agent, v.matched)
+    if v.status == "allow" and not leases:
+        return _result({"status": "approved", "note": "already allowed", "matched": v.matched})
+    missing = set(v.missing) | leases
     shown = {name: [p for p in ps if p in missing] for name, ps in groups.items()}
     detail = {"bundles": {n: ps for n, ps in shown.items() if ps}} if any(shown.values()) else {}
-    req, _ = await _request_or_reuse(db, agent, sid, v.missing, reason, detail)
+    req, _ = await _request_or_reuse(db, agent, sid, [p for p in pats if p in missing], reason, detail)
     if req is None:
         return _error("denied", retry_after=600, hint="Recently denied; ask the user before retrying.")
     if wait_s:
@@ -621,10 +641,19 @@ async def _request_or_reuse(db, agent, sid, patterns, reason, detail, required=N
     verdict = None if detail.get("checkout") or detail.get("shopping_session") else await semantic.assess(
         db, required if required is not None else patterns, reason, detail)
     auto = semantic.auto_approves(verdict) and not (detail.get("checkout") or detail.get("shopping_session"))
+    if auto and await approvals.requires_passkey(db, patterns, detail):
+        auto = False
+        if verdict:
+            verdict["auto"] = {"eligible": False, "blocked_by": ["passkey required"]}
     req = await approvals.create(db, agent, sid, patterns, reason, detail, semantic=verdict, notify=not auto)
     await semantic.record(db, req, agent, sid, verdict)
     if auto:
-        req = await approvals.decide(db, req.id, "once", via="jev")
+        try:
+            req = await approvals.decide(db, req.id, "once", via="jev")
+        except approvals.PasskeyRequired:
+            # A guard was enabled between assessment and the conditional decision.
+            from .notify.manager import manager
+            await manager.notify_request(req, req.agent)
     return req, False
 
 

@@ -36,6 +36,10 @@
 <div><label for="resource-default_mode-1">Agent access</label><select id="resource-default_mode-1" name="default_mode">{% for m, label in [('approval', 'Ask for approval'), ('open', 'Allow by default'), ('locked', 'Block by default')] %}<option value="{{ m }}" {{ 'selected' if res and res.default_mode == m }}>{{ label }}</option>{% endfor %}</select>
 <div class="help">Applies when no access rule or active grant covers an operation.</div></div>
 </div>
+{% if res and (res.require_passkey or passkeys_enabled) %}
+<p>Passkey for new approvals: <b>{{ 'Required' if res.require_passkey else 'Off' }}</b>
+{% if passkeys_enabled %} · <a href="/ui/approval-devices#{{ res.id }}">Manage passkey requirement</a>{% endif %}</p>
+{% endif %}
 <label for="resource-description-1">Description <span class="mut">(optional)</span></label><input type="text" id="resource-description-1" name="description" value="{{ res.description if res else '' }}">
 {% if kind == 'ssh' %}
 {% if res and res.config.get('cli_setup') %}

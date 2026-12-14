@@ -8,9 +8,9 @@ process has exited, opening a review does **not** restart it.
 
 | Surface | While `kw` waits | Human confirmation |
 | --- | --- | --- |
-| Hermex with a compatible Hermes Webapp connection | Optional local host notice with one unsigned review link | Open Keywright, sign in if needed and review the request. Choose a standard decision or review a passkey decision. |
-| Hermes Desktop / browser Webapp with the composer plugin | Existing card and optional **Allow once…** and **Deny…** shortcuts for SSH commands | The shortcuts open the selected review on the broker. Check the details and choose the passkey button. |
-| Other clients, unavailable gateway features or disabled plugin | Use the usual Keywright notification or admin dashboard | No change to existing approval methods. |
+| Hermex with a compatible Hermes Webapp connection | Optional local host notice with one unsigned review link | Open Keywright, sign in if needed and review the request. Guarded approvals require your passkey. |
+| Hermes Desktop / browser Webapp with the composer plugin | Existing card and optional **Allow once…** and **Deny…** shortcuts for eligible requests | The shortcuts open the selected review on the broker. Check the details and choose the passkey button. |
+| Other clients, unavailable gateway features or disabled plugin | Use the usual Keywright notification or admin dashboard | The broker enforces the same guard, independent of the client. |
 
 Hermes tool execution permission is a separate question. Neither replying in chat nor
 visiting a link, dismissing a notice or receiving an event approves or denies access.
@@ -30,7 +30,7 @@ arguments or results. Treat all notices as untrusted hints, even from a local pr
    not require installing a Desktop extension on a phone. Restart the gateway that owns
    the profile when changing the plugin. Use a fresh local chat and verify `kw session`
    reports `hermes:… (KW_SESSION)`. Do not copy session IDs between chats.
-3. For passkey confirmation, install the optional `passkeys` extra with the pilot server
+3. For passkey confirmation, install the optional `passkeys` extra on the broker
    (from a checkout, install `./client` and `.[passkeys]` together). This does **not**
    add the extra to standard container images. Set `KW_APPROVAL_ORIGIN` on that broker
    to its exact canonical HTTPS origin, e.g. `https://broker.example.org`, with no path,
@@ -44,22 +44,47 @@ arguments or results. Treat all notices as untrusted hints, even from a local pr
    may sync; revocation disables all copies of that credential for future decisions,
    not previously issued grants. Revoke those separately. Registration is not device
    attestation and does not make the normal admin session safe to share with the agent.
-5. Only after configuring that broker, optionally enable **Passkey decision shortcuts**
-   (`passkey_actions`) for Desktop. The client cannot tell whether a device is paired or
-   a command has flags. The broker checks eligibility, offers registration or redirects
-   to ordinary review. Leave the option off on older brokers. Standard review remains
-   available; this pilot is not a requirement for all administrators to use a second factor.
+5. In **Manage approval passkeys → Require a passkey by connection**, enable only the
+   connections you want to protect. The list includes SSH hosts, MCP servers (including
+   built-in adapters) and LLM gateways. Every new and upgraded connection starts **off**.
+   Use **Disable** on that same page to return to ordinary approvals. This is an audited
+   administrator setting, not protection against someone who controls broker administration.
+6. Optionally enable **Passkey decision shortcuts** (`passkey_actions`) on Desktop. This
+   only changes navigation. The broker decides which choices are available. For example,
+   **Allow once…** cannot issue an LLM lease; choose a duration on the request page instead.
+   Leave shortcuts off on older brokers. No client change is necessary for enforcement.
+
+## What the connection guard protects
+
+- A new positive **access request decision** involving any guarded resource requires a
+  verified passkey, even for requests already pending when you enable the setting. Select
+  the normal scope and duration, choose **Review with passkey**, check the confirmation
+  and explicitly confirm. Mixed requests and captures are reviewed together. Ordinary
+  allow forms, signed links, phone actions and Jev auto-approval cannot substitute for it.
+  You can still deny without a passkey. Revoking the last credential or unsetting the
+  approval origin does **not** disable the guard: approval stays blocked until restored.
+- This is not a prompt before every use. Existing grants, standing rules and open
+  defaults still apply. An administrator can still edit resource settings and policy
+  rules separately. To ask for each operation, also use **Ask for approval**, remove
+  existing allows and choose exact, one-use approvals. Existing denials, hazard limits
+  and purchase checks still apply. Shopping access does not approve a priced order.
+- On a guarded LLM gateway, an active lease still works until expiry or revocation.
+  **Every new lease** requires passkey approval, even when a rule or open default
+  ordinarily allows a key to be minted automatically. Review the models, duration
+  and per-lease limits. Requests using that lease do not prompt again. If a client
+  lists models before requesting one, ask for the model first; listing cannot mint
+  an unconfirmed key. No real provider or gateway key is exposed to the agent.
 
 ## What is bound to a confirmation
 
-The pilot accepts only one unflagged SSH command with a known target, explicit account
-and no wildcard classification. Check the displayed SSH host and port as well as the
-resource alias. Commands outside printable ASCII use standard review. No batches,
-pattern-only requests, output captures, file transfers, purchases,
-leases, timed, session or permanent grants. Confirming **once** uses the existing broker
-semantics: each missing permission is good once for this agent and exact operation. When
-the request has a session ID, the grant can only be consumed in that session. It is not
-reserved to a particular process. **Deny** uses the normal denial cooldown.
+On **unguarded** resources the optional passkey shortcut remains limited to one
+unflagged, printable ASCII SSH command with a known target, explicit account and no
+wildcard classification. Other requests retain standard review. On guarded resources,
+check the destinations, selected duration and **exact operation vs. listed patterns**.
+A pattern can cover other arguments. A standing allow can suppress future prompts.
+**Allow once** means each missing permission is good once; when the request has a
+session ID the one-use grant can only be consumed in that session, not necessarily by
+the original process. **Deny** uses the normal denial cooldown.
 
 The signed challenge lasts 60 seconds. The broker checks the admin cookie, pinned origin,
 request, choice, reviewed revision, active credential, user presence and verification.
@@ -86,7 +111,7 @@ and audit before considering any retry. `kw status` only observes.
   can leave a stale notice. Check the broker for current status. Delivery is scoped to
   the originating session, not to a particular viewer: an attached Hermes Desktop may
   show the notice as an application-wide toast even while another chat has focus.
-- Run `python -m pytest -q tests/test_approval_devices.py client/tests/test_hermes.py`
+- Run `python -m pytest -q tests/test_approval_devices.py tests/test_passkey_guard.py client/tests/test_hermes.py`
   with the development dependencies and `node --test client/tests/hermes_desktop.mjs`.
   With Playwright and Chromium installed, set `KW_TEST_CHROMIUM=chromium` for the mobile
   viewport and virtual authenticator test. Browser requests are intercepted by the test

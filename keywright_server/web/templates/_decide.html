@@ -5,15 +5,17 @@
 <form method="post" action="/ui/requests/{{ req.id }}/decide" class="decision-actions">
 <input type="hidden" name="next" value="{{ next or '/ui' }}">
 {% if not in_detail %}{% include "_hazards.html" %}{% endif %}
-{% if req.detail.shopping_session or req.detail.checkout %}
+{% if guarded and not passkeys_enabled %}
+<button class="btn bad" name="scope" value="deny">Deny</button>
+{% elif req.detail.shopping_session or req.detail.checkout %}
 <input type="hidden" name="extent" value="exact">
-{% if 'shopping20' in permitted %}<button class="btn ok" name="scope" value="shopping20">Shop for 20 minutes</button>{% endif %}
-{% if 'once' in permitted %}<button class="btn ok" name="scope" value="once">Place this order once</button>{% endif %}
+{% if 'shopping20' in permitted %}<button class="btn ok" {% if guarded %}formaction="/ui/requests/{{ req.id }}/review" {% endif %}name="scope" value="shopping20">{{ 'Review with passkey' if guarded else 'Shop for 20 minutes' }}</button>{% endif %}
+{% if 'once' in permitted %}<button class="btn ok" {% if guarded %}formaction="/ui/requests/{{ req.id }}/review" {% endif %}name="scope" value="once">{{ 'Review with passkey' if guarded else 'Place this order once' }}</button>{% endif %}
 <button class="btn bad" name="scope" value="deny">Deny</button>
 <p class="decision-scope help">{{ 'Browsing and cart changes for this agent session; purchases need their own approval.' if req.detail.shopping_session else 'Approval expires within five minutes. Changed quotes require another review.' }}</p>
 {% elif flagged %}
 <input type="hidden" name="extent" value="exact">
-{% if 'once' in permitted %}<button class="btn ok" name="scope" value="once">{{ 'Approve ' ~ op_count ~ ' operations once' if op_count > 1 else 'Allow once (exact operation)' }}</button>{% endif %}
+{% if 'once' in permitted %}<button class="btn ok" {% if guarded %}formaction="/ui/requests/{{ req.id }}/review" {% endif %}name="scope" value="once">{{ 'Review with passkey' if guarded else 'Approve ' ~ op_count ~ ' operations once' if op_count > 1 else 'Allow once (exact operation)' }}</button>{% endif %}
 <button class="btn bad" name="scope" value="deny">Deny</button>
 <div class="decision-scope help">Exact operation{{ 's' if op_count > 1 else '' }} only · destructive request</div>
 {% else %}
@@ -40,7 +42,7 @@
 {% endif %}{% endfor %}
 </select>
 </div>
-<button class="btn ok" name="scope" value="allow" onclick="return this.form.elements.allow_scope.value !== 'always' || confirm('Create a standing allow rule for the selected scope?')">{{ 'Approve ' ~ op_count ~ ' operations' if op_count > 1 else 'Approve' }}</button>
+<button class="btn ok" {% if guarded %}formaction="/ui/requests/{{ req.id }}/review" {% endif %}name="scope" value="allow" onclick="return this.form.elements.allow_scope.value !== 'always' || confirm('Create a standing allow rule for the selected scope?')">{{ 'Review with passkey' if guarded else 'Approve ' ~ op_count ~ ' operations' if op_count > 1 else 'Approve' }}</button>
 <button class="btn bad" name="scope" value="deny">Deny</button>
 {% endif %}
 {% if not req.detail.shopping_session and not req.detail.checkout %}

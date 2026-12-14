@@ -190,6 +190,7 @@ class Resource(Base):
     kind: Mapped[str] = mapped_column(String)  # ssh | mcp | llm
     name: Mapped[str] = mapped_column(String, unique=True)  # second path segment: ssh/<name>/...
     default_mode: Mapped[str] = mapped_column(String, default="approval")
+    require_passkey: Mapped[bool] = mapped_column(default=False, server_default=text("FALSE"))
     config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     description: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
