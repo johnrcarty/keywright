@@ -162,10 +162,21 @@ async def test_passkey_grant_is_spent_only_on_the_reviewed_command(browser, db, 
 
 
 async def test_passkeys_opt_in_and_admin_only(browser):
+    assert f'href="{DEVICES}"' in (await browser.get("/ui/settings")).text
     assert (await browser.post(DEVICES + "/begin", headers={"Origin": "https://other.example.org"})).status_code == 403
     browser.cookies.clear()
     assert (await browser.post(DEVICES + "/begin", headers={"Authorization": "Bearer test"})).status_code == 303
     assert (await browser.get(DEVICES)).status_code == 303
+
+
+async def test_settings_without_an_app_do_not_offer_passkeys(db):
+    from starlette.requests import Request
+
+    from keywright_server.web.admin import settings_page
+
+    request = Request({"type": "http", "method": "GET", "path": "/ui/settings", "headers": []})
+    page = await settings_page(request)
+    assert page.status_code == 200 and DEVICES not in page.body.decode()
 
 
 async def test_disabled_by_default(db, monkeypatch):
