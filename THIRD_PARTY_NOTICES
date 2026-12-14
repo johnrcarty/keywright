@@ -32,6 +32,10 @@ Certifi uses MPL-2.0 for its certificate bundle. The installed certifi/ director
 contains the bundle and Python source, and its distribution metadata includes
 the license. Source and release history: https://github.com/certifi/python-certifi
 
+The optional passkeys extra uses the unmodified python-fido2 library from
+Yubico. Its distribution includes COPYING, COPYING.APLv2 and COPYING.MPLv2.
+Source and release history: https://github.com/Yubico/python-fido2
+
 Container operating-system packages
 -----------------------------------
 The images use the official Python slim image and Debian packages. License and

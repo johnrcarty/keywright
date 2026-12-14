@@ -424,7 +424,12 @@ async def request_detail(request: Request, rid: str):
         timeline = [e for e in events if (e.detail or {}).get("request_id") == rid
                     or rid in ((e.detail or {}).get("request_ids") or [])
                     or refs.intersection(((e.detail or {}).get("matched") or {}).values())]
-    return render(request, "request_detail.html", req=req, grants=grants, timeline=timeline, rules=rules)
+        passkey_reviews = False
+        if getattr(request.app.state, "approval_origin", None):
+            from .approval_devices import offer_reviews
+            passkey_reviews = await offer_reviews(db, request, req)
+    return render(request, "request_detail.html", req=req, grants=grants, timeline=timeline, rules=rules,
+                  passkey_reviews=passkey_reviews)
 
 
 @router.post("/ui/requests/{rid}/decide", dependencies=[Depends(auth.require_admin)])

@@ -93,10 +93,14 @@ def operation_constraints(operation: dict | None, extent: str, *, batched: bool 
     return constraints or None
 
 
-def operation_matches(constraints: dict | None, operation: dict | None) -> bool:
+def operation_matches(constraints: dict | None, operation: dict | None, *, for_allow: bool = False) -> bool:
     if not constraints:
         return True
     if operation is None:
+        return False
+    # Capture extends a run with a destination. An exact run approval doesn't cover that write,
+    # but a command deny still applies to both and target-only patterns remain broad.
+    if for_allow and "command" in constraints and "to_path" in operation and "to_path" not in constraints:
         return False
     if "write_path" in constraints:
         # Reads also have a path, but only puts have a digest. Its value and size may vary.

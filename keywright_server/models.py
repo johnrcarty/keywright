@@ -373,6 +373,26 @@ class AdminLoginFlow(Base):
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
 
 
+class ApprovalDevice(Base):
+    """Only public WebAuthn data. Revoked credential IDs cannot be enrolled again."""
+    __tablename__ = "approval_devices"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("dev"))
+    origin: Mapped[str] = mapped_column(String)
+    credential_hash: Mapped[str] = mapped_column(String, unique=True)
+    public_data: Mapped[str] = mapped_column(Text)
+    counter: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
+class ApprovalCeremony(Base):
+    __tablename__ = "approval_ceremonies"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: secrets.token_urlsafe(32))
+    binding: Mapped[str] = mapped_column(String)
+    state: Mapped[dict[str, Any]] = mapped_column(JSON)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+
+
 class AdminSession(Base):
     """Opaque browser sessions. Provider access/refresh/ID tokens are never retained."""
     __tablename__ = "admin_sessions"

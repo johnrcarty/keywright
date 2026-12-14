@@ -22,6 +22,10 @@ opens the authenticated broker page. Dismissing a card makes no decision. If the
 or has no review link, use the normal Keywright dashboard or phone notification. Do not construct
 cards or approval links in chat. A CLI wait timeout is not broker expiry.
 
+On an opted-in local gateway, Hermex may show a Keywright review notice instead of the Desktop
+card. Passkey shortcuts only open a review. The human confirms on the trusted broker in a
+separate browser. Never use a Hermes permission prompt or chat reply as a Keywright decision.
+
 The normal approval wait is 900 seconds. Use a background command with completion notification
 if the wait plus execution might exceed the foreground timeout. Track that same process; do not
 start a second copy. `--no-wait` can still execute immediately when already authorized.

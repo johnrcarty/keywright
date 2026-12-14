@@ -57,6 +57,15 @@ async def test_requests_are_not_counted_from_duplicate_lifecycle_events(db, agen
     assert not data["proposals"]
 
 
+async def test_passkey_decisions_are_human_waits(db, agent, target):
+    await request_row(db, agent, target, via="passkey:dev_synthetic123")
+    await request_row(db, agent, target, via="passkey:dev_synthetic123", status="denied")
+    await request_row(db, agent, target, via="jev")
+    data = await report(db)
+    assert data["totals"]["human_approved"] == data["totals"]["other_approved"] == 1
+    assert data["wait_samples"] == 2
+
+
 async def test_pending_expired_auto_and_missing_decision_times(db, agent, target):
     pending = await request_row(db, agent, target, status="pending")
     expired = await request_row(db, agent, target, status="pending", expires_at=now() - timedelta(seconds=1))
@@ -87,6 +96,20 @@ async def test_failed_results_and_policy_blocks_are_separate(db, agent, target):
     assert data["totals"]["unknown"] == 1
     assert data["totals"]["requests"] == 0
     assert data["rows"][0]["failures"] == 2
+
+
+async def test_capture_proposal_is_distinct_from_an_existing_exact_run(db, agent, target):
+    from keywright_server.mcp_server import _capture_operation
+
+    paths, capture = _capture_operation(target, "docker ps", "deploy", target, "/tmp/report", "deploy", False)
+    db.add(Policy(agent_id=agent.id, pattern=paths[0], effect="allow", constraints=op(target)))
+    for i in range(3):
+        await request_row(db, agent, target, detail=capture, patterns=paths, index=i)
+    data = await report(db)
+    proposal = next(iter(data["proposals"].values()))
+    assert await friction.save_proposal(db, proposal) == len(paths)
+    assert (await policy.evaluate(db, agent, None, paths, consume=False, operation=capture)).allowed
+    assert not (await report(db))["proposals"]
 
 
 async def test_suggestion_preserves_exact_target_account_and_command(db, agent, target):

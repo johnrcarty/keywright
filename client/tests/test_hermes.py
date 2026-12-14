@@ -1,4 +1,5 @@
 """Keywright's optional Hermes plugin, tested outside any real profile."""
+import contextvars
 import hashlib
 import importlib.util
 import json
@@ -8,6 +9,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -291,6 +293,123 @@ def test_cards_are_read_only_scoped_and_do_not_reopen_on_replay(bridge, rpc, mon
     assert first["broker"] != second["broker"]
     cleanup.pop()()
     assert snapshot({}, session_id="first") == []
+
+
+def test_only_operator_can_enable_passkey_intents(home, monkeypatch):
+    assert cli.main(["setup", "hermes"]) == 0
+    plugin = load_plugin(home, monkeypatch)
+    cfg = {"broker_url": "https://broker.example.org", "passkey_actions": True}
+    cleanup, rpc, resolvers = [], {}, {}
+    events = queue.Queue()
+    ctx = SimpleNamespace(register_skill=lambda *args: None, on_unload=cleanup.append,
+                          get_config=cfg.get, emit_to_session=lambda *args: events.put(args),
+                          register_rpc=lambda name, fn: rpc.update({name: fn}),
+                          register_session_env=lambda names, fn: resolvers.update(dict.fromkeys(names, fn)))
+    plugin.register(ctx)
+    try:
+        env = resolvers["KW_SESSION"]("local")
+        for k, value in env.items():
+            monkeypatch.setenv(k, value)
+        for origin in (cfg["broker_url"], "https://other.example.org"):
+            send("approval.requested", "req_test", env["KW_SESSION"], origin + "/mcp")
+            events.get(timeout=3)
+        first, second = rpc["cards"]({"passkeys": True}, session_id="local")
+        assert first.get("passkeys") is True and not second.get("passkeys")
+        assert set(rpc) == {"cards"}
+    finally:
+        cleanup.pop()()
+
+
+def test_local_notices_edit_only_the_bound_conversation(home, monkeypatch):
+    assert cli.main(["setup", "hermes"]) == 0
+    plugin = load_plugin(home, monkeypatch)
+    variables = {"HERMES_SESSION_" + name: contextvars.ContextVar("HERMES_SESSION_" + name, default="")
+                 for name in ("PLATFORM", "ID", "CHAT_ID", "KEY")}
+    unrelated = contextvars.ContextVar("unrelated", default="")
+
+    def bind(sid, platform="local"):
+        for key, var in variables.items():
+            var.set(platform if key.endswith("PLATFORM") else f"route:{sid}" if key.endswith("KEY") else sid)
+        unrelated.set("not part of the delivery context")
+
+    monkeypatch.setitem(sys.modules, "gateway.session_context", SimpleNamespace(
+        get_session_env=lambda name: variables[name].get()))
+    posts, events = queue.Queue(), queue.Queue()
+    cleanup, resolvers = [], {}
+
+    def post(text):
+        sid = variables["HERMES_SESSION_KEY"].get()
+        assert unrelated.get() == ""
+        assert sid == "route:" + variables["HERMES_SESSION_CHAT_ID"].get()
+        posts.put((sid, "post", text))
+        return SimpleNamespace(ok=True, edit=lambda update: posts.put((sid, "edit", update)))
+
+    config = {"broker_url": "https://broker.example.org", "local_notices": True}
+    # No worker or conversation at arrival. A later tool call must not revive the old notice.
+    notices = plugin.LocalNotices(post, config["broker_url"])
+    try:
+        notices.enqueue("one", "req_unbound", "approval.requested", 0)
+        bind("one")
+        notices.bind("one", "one")
+        notices.enqueue("one", "req_current", "approval.requested", 0)
+        assert posts.get(timeout=2)[2].endswith("/req_current")
+    finally:
+        notices.close()
+
+    release_emit = threading.Event()
+
+    def deliver(sid, event, packet):
+        events.put((sid, event, packet))
+        if sid == "three":
+            assert release_emit.wait(timeout=3)
+
+    ctx = SimpleNamespace(register_skill=lambda *args: None, on_unload=cleanup.append, post_message=post,
+                          get_config=config.get, emit_to_session=deliver,
+                          register_session_env=lambda names, fn: resolvers.update(dict.fromkeys(names, fn)))
+    plugin.register(ctx)
+    try:
+        resolve = resolvers["KW_SESSION"]
+        bind("one")
+        first = resolve("one")
+        bind("two")
+        resolve("two")
+        mismatch = resolve("three")
+        bind("external", "telegram")
+        external = resolve("external")
+        bind("")
+        for k, value in first.items():
+            monkeypatch.setenv(k, value)
+        broker = "https://broker.example.org/mcp"
+        card = {"kind": "ssh_run", "resource": "never-share.example.org", "expires": 0, "wait_until": 0}
+
+        def emit(event, env=first, url=broker):
+            send(event, "req_test", env["KW_SESSION"], url, card=card if event == "approval.requested" else None)
+            events.get(timeout=3)
+
+        emit("approval.requested", mismatch)
+        # The packet was recorded without a binding. A new local tool call while the
+        # gateway is still dispatching that event must not retroactively supply one.
+        bind("three")
+        resolve("three")
+        release_emit.set()
+        emit("approval.requested", external)
+        emit("approval.requested", url="https://wrong.example.org/mcp")
+        emit("approval.requested")
+        sid, kind, text = posts.get(timeout=2)
+        assert (sid, kind) == ("route:one", "post")
+        assert "https://broker.example.org/ui/requests/req_test" in text and "never-share" not in text
+        emit("approval.requested")
+        emit("approval.approved")
+        emit("operation.unknown")
+        assert posts.get(timeout=2)[:2] == ("route:one", "edit")
+        sid, kind, text = posts.get(timeout=2)
+        assert (sid, kind) == ("route:one", "edit") and "Do not retry" in text and "https" not in text
+        emit("approval.requested")
+        emit("approval.denied")
+        assert posts.empty()
+    finally:
+        release_emit.set()
+        cleanup.pop()()
 
 
 def test_rotating_compaction_keeps_the_viewer_but_not_the_grant(bridge, rpc, hooks, monkeypatch):
