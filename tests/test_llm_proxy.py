@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 import httpx
 import pytest
 import respx
 from sqlalchemy import select
 
-from keywright_server import approvals
-from keywright_server.models import AuditEvent, LlmKey, Policy, Resource
+from keywright_server import approvals, llm_proxy
+from keywright_server.db import session
+from keywright_server.models import AuditEvent, Grant, LlmKey, Policy, Resource, now
 from tests.test_llm import GW, mock_gateway
 
 TOKEN = {"Authorization": "Bearer gk_testtoken"}
@@ -211,6 +213,123 @@ async def test_standing_access_mints_one_hourly_key_and_reuses_it(live_server, d
         assert r.status_code == 200 and r.json()["data"][0]["id"] == "gpt-5.6"
 
 
+@pytest.mark.parametrize("mode", ["approval", "open", "locked"])
+@respx.mock
+async def test_passkey_gateway_requests_a_lease_despite_standing_access(db, agent, gateway, mode):
+    generate, _, _ = mock_gateway()
+    gateway.require_passkey = True
+    gateway.default_mode = mode
+    if mode != "open":
+        db.add(Policy(pattern="llm/litellm/model/*", effect="allow", agent_id=agent.id))
+    await db.commit()
+    headers = {"x-keywright-wait": "0", "x-keywright-reason": "refactor"}
+    for _ in range(2):
+        key, error = await llm_proxy._key_for(db, agent, gateway, "s1", "gpt-5.6", headers)
+        assert key is None and error is not None and error.status_code == 403
+        detail = json.loads(bytes(error.body))["error"]
+        assert detail["code"] == "approval_required"
+    req = (await db.execute(select(approvals.AccessRequest))).scalar_one()
+    assert req.id == detail["request_id"] and req.status == "pending"
+    assert req.patterns == ["llm/litellm/model/gpt-5.6"] and req.session_id == "s1" and req.reason == "refactor"
+    assert not generate.called and not await db.scalar(select(LlmKey))
+
+
+@pytest.mark.parametrize("mode,code", [("locked", "locked"), ("open", "denied")])
+@respx.mock
+async def test_passkey_gateway_does_not_request_a_forbidden_lease(db, agent, gateway, mode, code):
+    mock_gateway()
+    gateway.require_passkey = True
+    gateway.default_mode = mode
+    if code == "denied":
+        db.add(Policy(pattern="llm/litellm/model/*", effect="allow", agent_id=agent.id))
+        db.add(Policy(pattern="llm/litellm/model/gpt-5.6", effect="deny"))
+    await db.commit()
+    key, error = await llm_proxy._key_for(db, agent, gateway, None, "gpt-5.6", {"x-keywright-wait": "0"})
+    assert key is None and error is not None and json.loads(bytes(error.body))["error"]["code"] == code
+    assert not respx.calls and not await db.scalar(select(approvals.AccessRequest))
+
+
+@pytest.mark.parametrize("standing", [True, False])
+@respx.mock
+async def test_passkey_gateway_keeps_existing_key_until_expiry_without_renewal(live_server, db, agent, gateway, standing):
+    generate, _, _ = mock_gateway()
+    respx.route(host="127.0.0.1").pass_through()
+    upstream, _ = mock_upstream()
+    gateway.default_mode = "open"
+    await db.commit()
+    if not standing:
+        await lease(db, agent, "llm/litellm/model/gpt-5.6")
+    headers = {**TOKEN, "X-Keywright-Wait": "0"}
+    async with httpx.AsyncClient(base_url=live_server, headers=headers) as http:
+        assert (await http.get("/llm/litellm/v1/models")).status_code == 200
+        key = (await db.execute(select(LlmKey))).scalar_one()
+        grants = (await db.scalars(select(Grant))).all()
+        assert key.grant_ids == [g.id for g in grants] and bool(grants) != standing
+        gateway.require_passkey = True
+        key.expires_at = now() + timedelta(minutes=2)
+        await db.commit()
+        assert (await http.get("/llm/litellm/v1/models")).status_code == 200
+        r = await http.post("/llm/litellm/v1/messages", json={"model": "gpt-5.6"})
+        assert r.status_code == 200 and upstream.calls.last.request.headers["authorization"] == "Bearer sk-virtual-1"
+        key.expires_at = now()
+        for grant in grants:
+            grant.expires_at = key.expires_at
+        await db.commit()
+        r = await http.post("/llm/litellm/v1/messages", json={"model": "gpt-5.6"})
+        assert r.status_code == 403 and r.json()["error"]["code"] == "approval_required"
+        assert (await http.get("/llm/litellm/v1/models")).json()["error"]["code"] == "no_lease"
+    assert generate.call_count == 1 and upstream.call_count == 1
+    assert (await db.execute(select(LlmKey))).scalar_one().id == key.id
+
+
+@respx.mock
+async def test_stale_gateway_uses_current_guard_before_trying_to_refresh(db, agent, gateway):
+    mock_gateway()
+    gateway.default_mode = "open"
+    existing = LlmKey(resource_id=gateway.id, agent_id=agent.id, key="sk-existing", models=["gpt-5.6"],
+                      expires_at=now() + timedelta(minutes=2))
+    db.add(existing)
+    await db.commit()
+    async with session() as admin:
+        res = await admin.get(Resource, gateway.id)
+        assert res is not None
+        res.require_passkey = True
+        await admin.commit()
+    assert not gateway.require_passkey
+    assert await llm_proxy._standing_key(db, agent, gateway, None, "gpt-5.6") is existing
+    with pytest.raises(llm_proxy.NoStandingAccess):
+        await llm_proxy._standing_key(db, agent, gateway, None, "claude-sonnet-5")
+    assert not respx.calls
+
+
+@pytest.mark.parametrize("model,code", [(None, "no_lease"), ("gpt-5.6", "approval_required"), ("gpt-5.6", None)])
+@respx.mock
+async def test_passkey_enabled_during_gateway_setup_blocks_standing_mint(db, agent, gateway, model, code):
+    generate, _, _ = mock_gateway()
+    gateway.default_mode = "open"
+    if code is None:  # The guard is enabled during early renewal of a still-valid lease.
+        db.add(LlmKey(resource_id=gateway.id, agent_id=agent.id, key="sk-existing", models=[model],
+                      expires_at=now() + timedelta(minutes=2)))
+    await db.commit()
+
+    async def protect_gateway(request):
+        async with session() as admin:
+            res = await admin.get(Resource, gateway.id)
+            assert res is not None
+            res.require_passkey = True
+            await admin.commit()
+        return httpx.Response(200, json={"user_id": "kw-x"})
+
+    setup = respx.post(f"{GW}/user/new").mock(side_effect=protect_gateway)
+    key, error = await llm_proxy._key_for(db, agent, gateway, None, model, {"x-keywright-wait": "0"})
+    assert setup.called and not generate.called
+    if code is None:
+        assert error is None and key is not None and key.key == "sk-existing"
+    else:
+        assert key is None and error is not None and json.loads(bytes(error.body))["error"]["code"] == code
+        assert not await db.scalar(select(LlmKey))
+
+
 @respx.mock
 async def test_standing_access_without_a_database_is_refused(live_server, db, agent, gateway):
     mock_gateway(db="Not connected")
@@ -241,6 +360,20 @@ async def test_no_lease_means_no_model_list(live_server, db, agent, gateway):
     async with httpx.AsyncClient(base_url=live_server) as http:
         r = await http.get("/llm/litellm/v1/models", headers=TOKEN)
     assert r.status_code == 403 and r.json()["error"]["code"] == "no_lease"
+
+
+@respx.mock
+async def test_passkey_gateway_model_listing_never_starts_a_lease(live_server, db, agent, gateway):
+    generate, _, _ = mock_gateway()
+    respx.route(host="127.0.0.1").pass_through()
+    gateway.default_mode = "open"
+    gateway.require_passkey = True
+    await db.commit()
+    async with httpx.AsyncClient(base_url=live_server, headers=TOKEN) as http:
+        r = await http.get("/llm/litellm/v1/models")
+    assert r.status_code == 403 and r.json()["error"]["code"] == "no_lease"
+    assert not generate.called and not await db.scalar(select(LlmKey))
+    assert not await db.scalar(select(approvals.AccessRequest))
 
 
 @respx.mock

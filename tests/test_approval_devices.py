@@ -8,6 +8,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
+import respx
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from fido2.cose import ES256
@@ -15,12 +16,22 @@ from fido2.utils import websafe_encode
 from fido2.webauthn import AttestationObject, AttestedCredentialData, AuthenticatorData, CollectedClientData
 from sqlalchemy import select
 
-from keywright_server import approvals, policy
+from keywright_server import approvals, llm_proxy, policy
 from keywright_server.config import settings
 from keywright_server.mcp_server import _capture_operation
-from keywright_server.models import ApprovalCeremony, ApprovalDevice, AuditEvent, Grant, Resource, now
+from keywright_server.models import (
+    ApprovalCeremony,
+    ApprovalDevice,
+    AuditEvent,
+    Grant,
+    LlmKey,
+    Policy,
+    Resource,
+    now,
+)
 from keywright_server.web import auth
 from keywright_server.web.app import create_app
+from tests.test_llm import GW, mock_gateway
 
 ORIGIN = "https://broker.example.org"
 DEVICES = "/ui/approval-devices"
@@ -378,6 +389,218 @@ async def test_only_one_passkey_decision_wins(browser, db, pending, race):
     assert event.decision == pending.status and event.detail["via"] == pending.decided_via
 
 
+async def guarded_proof(browser, device, path, *, query="", counter=1):
+    page = await browser.get(path + query)
+    assert page.status_code == 200
+    revision = re.search(r'data-revision="([a-f0-9]{64})"', page.text)
+    assert revision
+    begin = await browser.post(path + "/begin" + query, headers={"X-Review-Revision": revision[1]})
+    assert begin.status_code == 200
+    return page.text, device.respond(begin.json(), counter=counter)
+
+
+async def test_guarded_mcp_binds_arguments_extent_and_destination(browser, db, agent):
+    device = Authenticator()
+    await pair(browser, device)
+    res = Resource(name="catalog", kind="mcp", require_passkey=True,
+                   config={"url": "https://catalog.example.org/subpath?private=not-for-display"})
+    db.add(res)
+    await db.commit()
+    op = {"server": res.name, "tool": "read", "arguments": {"item": "apple"}, "resource_id": res.id}
+    paths = ["mcp/catalog/tools/read"]
+    req = await approvals.create(db, agent, "sid", paths, "read catalog", op, notify=False)
+    path = f"/ui/requests/{req.id}/confirm/once"
+    page, proof = await guarded_proof(browser, device, path)
+    assert "apple" in page and "catalog.example.org" in page and "not-for-display" not in page
+    assert (await browser.post(path + "/finish?extent=patterns", json=proof)).status_code == 409
+    res.config = {"url": "https://other.example.org"}
+    await db.commit()
+    assert (await browser.post(path + "/finish", json=proof)).status_code == 409
+    assert not await db.scalar(select(Grant))
+    _, proof = await guarded_proof(browser, device, path, query="?extent=exact", counter=2)
+    assert (await browser.post(path + "/finish?extent=exact", json=proof)).status_code == 200
+    assert not (await policy.evaluate(db, agent, "sid", paths, operation={**op, "arguments": {}})).allowed
+    assert (await policy.evaluate(db, agent, "sid", paths, operation=op)).allowed
+    assert not (await policy.evaluate(db, agent, "sid", paths, operation=op)).allowed
+
+
+@respx.mock
+async def test_guarded_llm_confirms_timed_models_and_ceiling_before_mint(browser, db, agent):
+    device = Authenticator()
+    await pair(browser, device)
+    generate, _, _ = mock_gateway()
+    gateway = Resource(name="gateway", kind="llm", require_passkey=True, config={
+        "url": GW, "models": ["example-model"], "limits": {"max_budget": 3.5}})
+    db.add(gateway)
+    await db.commit()
+    req = await approvals.create(db, agent, None, ["llm/gateway/model/*"], "run model", notify=False)
+    base = f"/ui/requests/{req.id}/confirm/"
+    for invalid in ("once", "always", "session"):
+        assert (await browser.get(base + invalid)).status_code == 303
+    page, proof = await guarded_proof(browser, device, base + "ttl15")
+    assert "example-model" in page and "3.5" in page and "15 minutes" in page
+    assert (await browser.post(base + "ttl30/finish", json=proof)).status_code == 409
+    gateway.config = {**gateway.config, "limits": {"max_budget": 5.5}}
+    await db.commit()
+    assert (await browser.post(base + "ttl15/finish", json=proof)).status_code == 409
+    assert not generate.called
+    _, proof = await guarded_proof(browser, device, base + "ttl15", counter=2)
+    assert (await browser.post(base + "ttl15/finish", json=proof)).status_code == 200
+    assert (await browser.post(base + "ttl15/finish", json=proof)).status_code == 409
+    await db.refresh(req)
+    lease = (await db.scalars(select(LlmKey))).one()
+    assert generate.call_count == 1 and lease.request_id == req.id and lease.models == ["example-model"]
+    assert req.decision_options == {"extent": "patterns", "ttl_s": 900}
+
+
+@respx.mock
+async def test_guarded_lease_for_locked_gateway_still_requires_a_matching_rule(browser, db, agent):
+    device = Authenticator()
+    await pair(browser, device)
+    generate, _, _ = mock_gateway()
+    path = "llm/locked/model/example"
+    gateway = Resource(name="locked", kind="llm", default_mode="locked", require_passkey=True,
+                       config={"url": GW, "models": ["example"]})
+    db.add(gateway)
+    await db.commit()
+    req = await approvals.create(db, agent, "sid", [path], "run model", notify=False)
+    review = f"/ui/requests/{req.id}/confirm/session"
+    _, proof = await guarded_proof(browser, device, review)
+    assert (await browser.post(review + "/finish", json=proof)).status_code == 409
+    assert not generate.called
+    db.add(Policy(agent_id=agent.id, pattern=path, effect="allow"))
+    await db.commit()
+    _, proof = await guarded_proof(browser, device, review, counter=2)
+    assert (await browser.post(review + "/finish", json=proof)).status_code == 200
+    assert generate.call_count == 1
+
+
+@pytest.mark.parametrize("models", [[], ["other"], ["example", "other"]])
+@respx.mock
+async def test_locked_gateway_rejects_incomplete_model_coverage(browser, db, agent, models):
+    device = Authenticator()
+    await pair(browser, device)
+    generate, _, _ = mock_gateway()
+    gateway = Resource(name="gateway", kind="llm", default_mode="locked", require_passkey=True,
+                       config={"url": GW, "models": models})
+    # The single wildcard allows the requested prefix, not its model descendants.
+    db.add_all([gateway, Policy(agent_id=agent.id, pattern="llm/gateway/*", effect="allow"),
+                Policy(agent_id=agent.id, pattern="llm/gateway/model/example", effect="allow")])
+    await db.commit()
+    req = await approvals.create(db, agent, "sid", ["llm/gateway/model"], "run models", notify=False)
+    review = f"/ui/requests/{req.id}/confirm/session"
+    _, proof = await guarded_proof(browser, device, review)
+    assert (await browser.post(review + "/finish", json=proof)).status_code == 409
+    await db.refresh(req)
+    assert req.status == "pending" and not generate.called
+    assert not await db.scalar(select(Grant)) and not await db.scalar(select(LlmKey))
+    assert not respx.calls  # Even an empty selection must fail before gateway setup.
+
+
+@respx.mock
+async def test_locked_gateway_passkey_leases_only_explicitly_allowed_models(browser, db, agent):
+    device = Authenticator()
+    await pair(browser, device)
+    generate, _, _ = mock_gateway()
+    models = ["example", "vendor/extra"]
+    gateway = Resource(name="gateway", kind="llm", default_mode="locked", require_passkey=True,
+                       config={"url": GW, "models": models})
+    db.add(gateway)
+    await db.flush()
+    target = {"resource_id": gateway.id, "gateway": gateway.name}
+    prefix = "llm/gateway/model"
+    db.add_all([Policy(agent_id=agent.id, pattern="llm/gateway/*", effect="allow"),
+                Policy(agent_id=agent.id, pattern=f"{prefix}/example", effect="allow"),
+                Policy(agent_id=agent.id, pattern=f"{prefix}/vendor_extra", effect="allow",
+                       constraints={**target, "model": "vendor/extra"})])
+    await db.commit()
+    req = await approvals.create(db, agent, "sid", [prefix], "run models", notify=False)
+    review = f"/ui/requests/{req.id}/confirm/session"
+    _, proof = await guarded_proof(browser, device, review)
+    assert (await browser.post(review + "/finish", json=proof)).json() == {"status": "approved"}
+    lease = (await db.scalars(select(LlmKey))).one()
+    for model in models:
+        key, error = await llm_proxy._key_for(db, agent, gateway, "sid", model, {"x-keywright-wait": "0"})
+        assert error is None and key is lease
+    assert generate.call_count == 1 and lease.request_id == req.id and lease.models == models
+    # The prefix must not turn into permission for unreviewed models or aliases.
+    for model in ("other", "vendor_extra"):
+        verdict = await policy.evaluate(db, agent, "sid", [f"{prefix}/{model}"], consume=False,
+                                        operation={**target, "model": model})
+        assert verdict.status == "locked"
+
+
+async def test_guarded_batch_preserves_hazards_and_exact_permissions(browser, db, agent, pending):
+    device = Authenticator()
+    await pair(browser, device)
+    destination = Resource(name="archive", kind="ssh", config={"host": "archive.example.org"}, require_passkey=True)
+    db.add(destination)
+    await db.commit()
+    src = await db.get(Resource, pending.detail["resource_id"])
+    _, op = _capture_operation(src, "uptime", "root", destination, "/archive", "root", False)
+    op["hazards"] = [{"severity": "high", "reason": "example warning"}]
+    detail = {"operations": [{"operation": op, "patterns": pending.patterns}]}
+    req = await approvals.create(db, agent, "sid", pending.patterns, "archive", detail, notify=False)
+    path = f"/ui/requests/{req.id}/confirm/"
+    for invalid in ("ttl15", "always", "once?extent=patterns"):
+        assert (await browser.get(path + invalid)).status_code == 303
+    page, proof = await guarded_proof(browser, device, path + "once")
+    assert all(word in page for word in ("archive.example.org", "example warning", "uptime", "/archive"))
+    assert (await browser.post(path + "once/finish", json=proof)).status_code == 200
+    assert not (await policy.evaluate(db, agent, "sid", pending.patterns, operation=pending.detail)).allowed
+    assert (await policy.evaluate(db, agent, "sid", pending.patterns, operation=op)).allowed
+
+
+async def test_manage_connection_guards_and_guard_existing_prompts(browser, db, pending):
+    target = await db.get(Resource, pending.detail["resource_id"])
+    resources = [target, Resource(kind="llm", name="models"), Resource(kind="mcp", name="catalog")]
+    db.add_all(resources)
+    await db.commit()
+    page = await browser.get(DEVICES)
+    assert all(res.path_prefix in page.text for res in resources)
+    path = f"/ui/requests/{pending.id}"
+    signed = "/d/" + approvals.decision_token(pending.id, "once")
+    guard = f"{DEVICES}/resources/{target.id}"
+    assert (await browser.post(guard, data={"required": "on"})).status_code == 409
+    await pair(browser, Authenticator())
+    for res in resources:
+        assert not res.require_passkey
+        response = await browser.post(f"{DEVICES}/resources/{res.id}", data={"required": "on"})
+        assert response.status_code == 303
+        await db.refresh(res)
+        assert res.require_passkey
+    for url in ("/ui", "/ui/approvals", path, signed):
+        page = await browser.get(url)
+        assert "passkey" in page.text.lower() and 'name="scope" value="once">Allow once' not in page.text
+    await browser.post(signed)
+    await browser.post(path + "/decide", data={"scope": "once"})
+    await db.refresh(pending)
+    assert pending.status == "pending" and not await db.scalar(select(Grant))
+    assert (await browser.post(guard, data={"required": " "})).status_code == 400
+    assert (await browser.post(guard, data={"required": "off"})).status_code == 303
+    await db.refresh(target)
+    assert not target.require_passkey
+    assert len((await db.scalars(select(AuditEvent).where(AuditEvent.tool == "approval_guard"))).all()) == 4
+
+
+async def test_guard_survives_missing_passkey_configuration(browser, db, pending, monkeypatch):
+    target = await db.get(Resource, pending.detail["resource_id"])
+    target.require_passkey = True
+    await db.commit()
+    monkeypatch.setattr(settings, "approval_origin", "")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()), base_url=ORIGIN,
+                                 headers={"Origin": ORIGIN}, cookies=browser.cookies) as client:
+        path = f"/ui/requests/{pending.id}"
+        page = await client.get(path)
+        assert "Passkey required" in page.text and 'value="allow"' not in page.text
+        await client.post(path + "/decide", data={"scope": "once"})
+        await db.refresh(pending)
+        assert pending.status == "pending"
+        await client.post(path + "/decide", data={"scope": "deny"})
+        await db.refresh(pending)
+        assert pending.status == "denied"
+
+
 async def test_virtual_authenticator_in_browser(browser, pending, db):
     """Opt-in real WebAuthn via Chromium, connected only to this test's ASGI app."""
     if not os.environ.get("KW_TEST_CHROMIUM"):
@@ -394,10 +617,18 @@ async def test_virtual_authenticator_in_browser(browser, pending, db):
         headers = {k: v for k, v in req.headers.items() if k in ("content-type", "origin", "x-review-revision")}
         response = await browser.request(req.method, req.url, headers=headers, content=req.post_data_buffer)
         trace.append((req.method, req.url.split("?")[0].rsplit("/", 1)[-1], response.status_code))
+        if response.status_code == 303:
+            # Playwright routes only the first hop of an HTTP redirect. Make this
+            # form's follow-up GET a new navigation so it stays on the ASGI relay.
+            location = response.headers["location"]
+            assert location.startswith("/ui/")
+            return await route.fulfill(status=200, headers={"Refresh": "0; url=" + location},
+                                       content_type="text/html", body="")
         await route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
 
     async with async_playwright() as pw:
-        chrome = await pw.chromium.launch(executable_path=shutil.which(os.environ["KW_TEST_CHROMIUM"]))
+        chrome = await pw.chromium.launch(executable_path=shutil.which(os.environ["KW_TEST_CHROMIUM"]),
+                                          args=["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"])
         page = await chrome.new_page(viewport={"width": 390, "height": 844})
         page.on("pageerror", lambda error: trace.append(("error", error.name)))
         page.on("requestfailed", lambda request: trace.append(("failed", request.resource_type, request.failure)))
@@ -421,6 +652,27 @@ async def test_virtual_authenticator_in_browser(browser, pending, db):
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         await page.get_by_role("button", name="Allow once with passkey").click()
         await page.wait_for_url(f"{ORIGIN}/ui/requests/{pending.id}")
+        catalog = Resource(kind="mcp", name="catalog", config={"url": "https://catalog.example.org"})
+        db.add(catalog)
+        await db.commit()
+        await page.goto(ORIGIN + DEVICES)
+        await page.get_by_role("button", name="Enable for mcp/catalog").click()
+        try:
+            await page.get_by_role("button", name="Disable for mcp/catalog").wait_for(timeout=5000)
+        except BrowserTimeout:
+            pytest.fail(f"Guard setup did not complete: {trace}")
+        op = {"resource_id": catalog.id, "server": catalog.name, "tool": "read", "arguments": {"item": 1}}
+        req = await approvals.create(db, pending.agent, "sid", ["mcp/catalog/tools/read"], "Read", op, notify=False)
+        url = f"{ORIGIN}/ui/requests/{req.id}"
+        await page.goto(url)
+        await page.locator('select[name="allow_scope"]').select_option("ttl15")
+        await page.get_by_role("button", name="Review with passkey").click()
+        await page.wait_for_url(url + "/confirm/ttl15?extent=exact")
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await page.get_by_role("button", name="15 minutes with passkey").click()
+        await page.wait_for_url(url)
+        await db.refresh(req)
+        assert req.status == "approved" and req.decision_options == {"extent": "exact", "ttl_s": 900}
         await chrome.close()
     await db.refresh(pending)
     assert pending.status == "approved" and pending.decided_via.startswith("passkey:")

@@ -1,19 +1,38 @@
 {% extends "base.html" %}{% block title %}Confirm {{ req.id }}{% endblock %}{% block body %}
-<p><a href="/ui/requests/{{ req.id }}">← Standard review</a></p>
-<h1>{{ 'Allow this command once?' if choice == 'once' else 'Deny this request?' }}</h1>
+<p><a href="/ui/requests/{{ req.id }}">← Review request</a></p>
+{% set label = 'Place this order once' if req.detail.checkout and choice == 'once' else scope_labels[choice] %}
+<h1>Confirm: {{ label }}</h1>
 <div class="card">
 <p><strong>{{ req.agent.name }}</strong> · <code>{{ req.id }}</code></p>
 {% if req.reason %}<p>Agent’s reason: <bdi>{{ req.reason }}</bdi></p>{% endif %}
-<div>SSH destination: <code><bdi>{{ destination }}</bdi></code></div>
-{% with constraints=req.detail %}{% include "_constraints.html" %}{% endwith %}
-<p>Requested permissions</p>{% include "_patterns.html" %}
+{% for target in targets %}
+<p><code>{{ target.name }}</code>{% if target.endpoint %} · <code><bdi>{{ target.endpoint }}</bdi></code>{% endif %}
+{% if target.guarded %}<span class="pill">Passkey required</span>{% endif %}</p>
+{% if target.limits %}<p>Models: {{ target.models | join(', ') or 'No matching models' }}</p>
+<p>Per-lease limits</p><pre>{{ target.limits | tojson(indent=2) }}</pre>{% endif %}
+{% endfor %}
+{% include "_hazards.html" %}
+{% for pats, op in operations(req.detail) %}
+{% with constraints=op %}{% include "_constraints.html" %}{% endwith %}
+{% if guarded and op.command %}<div>Command (escaped)</div><pre>{{ op.command | tojson }}</pre>{% endif %}
+{% if op.sha256 %}<code>{{ op.sha256 }}</code>{% endif %}
+{% if pats %}{% for p in pats %}<code>{{ p }}</code><br>{% endfor %}{% endif %}
+{% endfor %}
+<p>Requested permissions</p>{% for p in req.patterns %}<code>{{ p }}</code><br>{% endfor %}
 <p class="small mut">Session: <code>{{ req.session_id or 'No session ID' }}</code><br>Expires {{ req.expires_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC</p>
 {% if req.semantic %}{% include "_semantic.html" %}{% endif %}
 </div>
 <div class="card">
 {% if paired %}
-<p>{{ 'Each listed permission can be used once, for the exact command and account shown. This is not a session grant.' if choice == 'once' else 'No access will be granted. Equivalent requests are suppressed for 10 minutes.' }}</p>
-<button type="button" class="btn {{ 'ok' if choice == 'once' else 'bad' }}" data-passkey="{{ choice }}" data-revision="{{ revision }}">{{ 'Allow once' if choice == 'once' else 'Deny' }} with passkey</button>
+{% if choice == 'deny' %}<p>No access will be granted. Equivalent requests are suppressed for 10 minutes.</p>
+{% elif choice != 'shopping20' %}
+<p><strong>{{ label }}</strong> · {% if extent == 'exact' %}Exact operation(s) shown above{% elif path_scoped(req.detail) %}Any contents at the specified path{% else %}Listed patterns, including any matching arguments{% endif %}.</p>
+{% if choice == 'once' %}<p>Each listed permission can be used once.</p>
+{% elif choice == 'session' %}<p>Limited to the displayed session for at most {{ session_cap_minutes }} minutes.</p>
+{% elif choice == 'always' %}<p>This creates a standing rule. Matching operations will not ask again.</p>
+{% else %}<p>Applies across this agent’s sessions for the selected duration.</p>{% endif %}
+{% endif %}
+<button type="button" class="btn {{ 'bad' if choice == 'deny' else 'ok' }}" data-passkey="{{ choice }}" data-revision="{{ revision }}">{{ label }} with passkey</button>
 <p role="status" id="passkey-status"></p>
 {% else %}<p>Register a passkey on a trusted device before using this option.</p><a class="btn" href="/ui/approval-devices">Manage passkeys</a>{% endif %}
 </div>

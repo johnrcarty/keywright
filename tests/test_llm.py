@@ -11,7 +11,7 @@ import respx
 from sqlalchemy import select
 
 from keywright_server import approvals, llm, policy
-from keywright_server.models import AuditEvent, Grant, LlmKey, Resource
+from keywright_server.models import ApprovalDevice, AuditEvent, Grant, LlmKey, Policy, Resource
 
 GW = "http://litellm.test:4000"
 
@@ -86,6 +86,17 @@ async def test_wildcard_pattern_covers_every_model_and_slashes_are_segments(db, 
 
 
 @respx.mock
+async def test_exact_model_approval_does_not_mint_a_normalized_alias(db, agent, gateway):
+    generate, _, _ = mock_gateway()
+    gateway.config = {**gateway.config, "models": ["vendor/extra", "vendor_extra"]}
+    req = await approvals.create(db, agent, None, ["llm/litellm/model/vendor_extra"], "use one model",
+                                 detail={"gateway": gateway.name, "model": "vendor/extra"}, notify=False)
+    await approvals.decide(db, req.id, "ttl30", via="ui")
+    assert json.loads(generate.calls.last.request.content)["models"] == ["vendor/extra"]
+    assert (await db.scalars(select(LlmKey))).one().models == ["vendor/extra"]
+
+
+@respx.mock
 async def test_no_database_means_no_key_and_the_request_stays_pending(db, agent, gateway):
     generate, _, _ = mock_gateway(db="Not connected")
     req = await approvals.create(db, agent, None, ["llm/litellm/model/gpt-5.6"], "x")
@@ -157,6 +168,65 @@ async def test_revoking_one_of_two_models_narrows_the_key(db, agent, gateway):
     assert delete.called
     await db.refresh(key)
     assert key.revoked_at is not None
+
+
+@respx.mock
+async def test_revoking_after_model_refresh_cannot_expand_a_wildcard_lease(db, agent, gateway):
+    generate, delete, update = mock_gateway()
+    gateway.config = {**gateway.config, "models": ["family/base", "family/old", "other"]}
+    wildcard, other = "llm/litellm/model/family_*", "llm/litellm/model/other"
+    req = await approvals.create(db, agent, None, [wildcard, other], "use the current models", notify=False)
+    await approvals.decide(db, req.id, "ttl30", via="ui")
+    assert json.loads(generate.calls.last.request.content)["models"] == gateway.config["models"]
+    key = (await db.scalars(select(LlmKey))).one()
+    grants = {g.pattern: g.id for g in await db.scalars(select(Grant))}
+
+    gateway.config = {**gateway.config, "models": ["family/base", "family/new", "other"]}
+    await db.commit()
+    await approvals.revoke_grant(db, grants[other])
+    assert json.loads(update.calls.last.request.content) == {"key": "sk-virtual-1", "models": ["family/base"]}
+    assert not delete.called
+    await db.refresh(key)
+    assert key.revoked_at is None and key.models == ["family/base"] and key.grant_ids == [grants[wildcard]]
+
+
+@respx.mock
+async def test_revoking_one_locked_model_does_not_keep_it_via_a_normalized_alias(db, agent, gateway):
+    generate, delete, update = mock_gateway()
+    gateway.default_mode = "locked"
+    gateway.require_passkey = True
+    gateway.config = {**gateway.config, "models": ["vendor/extra", "vendor_extra"]}
+    path = "llm/litellm/model/vendor_extra"
+    db.add(Policy(agent_id=agent.id, pattern=path, effect="allow"))
+    req = await approvals.create(db, agent, "sid", [path], "lease both names", notify=False)
+    await approvals.decide_with_outcome(db, req.id, "session", via="ui",
+                                        verified_device=ApprovalDevice(id="test"))
+    assert json.loads(generate.calls.last.request.content)["models"] == gateway.config["models"]
+    key = (await db.scalars(select(LlmKey))).one()
+    grants = {g.constraints["model"]: g.id for g in await db.scalars(select(Grant))}
+
+    await approvals.revoke_grant(db, grants["vendor_extra"])
+    assert json.loads(update.calls.last.request.content) == {"key": "sk-virtual-1", "models": ["vendor/extra"]}
+    assert not delete.called
+    await db.refresh(key)
+    assert key.revoked_at is None and key.models == ["vendor/extra"]
+    assert key.grant_ids == [grants["vendor/extra"]]
+
+
+@respx.mock
+async def test_revoking_the_last_active_grant_does_not_keep_an_expired_model(db, agent, gateway):
+    _, delete, update = mock_gateway()
+    expired, active = "llm/litellm/model/gpt-5.6", "llm/litellm/model/claude-sonnet-5"
+    req = await approvals.create(db, agent, None, [expired, active], "lease two models", notify=False)
+    await approvals.decide(db, req.id, "ttl30", via="ui")
+    grants = {g.pattern: g for g in await db.scalars(select(Grant))}
+    grants[expired].expires_at = req.created_at
+    await db.commit()
+
+    await approvals.revoke_grant(db, grants[active].id)
+    assert not update.called
+    assert json.loads(delete.calls.last.request.content) == {"keys": ["sk-virtual-1"]}
+    assert (await db.scalars(select(LlmKey))).one().revoked_at is not None
 
 
 @respx.mock

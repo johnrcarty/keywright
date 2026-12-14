@@ -4,6 +4,7 @@
 {% set level = hazard_level(req.detail) %}{% set flagged = hazard_blocks(level) %}
 {% set ops = operations(req.detail) %}
 {% set permitted = offered_scopes(req, scopes) %}
+{% set guarded = req.id in guarded_ids|default([]) %}
 <article class="tile req-tile{{ ' flagged' if flagged }}" id="req-{{ req.id }}" data-request="{{ req.id }}">
 <details class="tile-open">
 <summary>
@@ -28,12 +29,13 @@
 {% if ops %}<div class="tile-field"><div class="tile-label">Operation{{ '' if ops|length == 1 else 's' }}</div>
 {% for pats, op in ops %}{% with constraints=op %}{% include "_constraints.html" %}{% endwith %}{% endfor %}</div>{% endif %}
 <div class="tile-field small mut">session {{ (req.session_id or 'none')[:24] }} · <a href="/ui/requests/{{ req.id }}">{{ req.id }}</a></div>
-{% with next=next or '/ui', in_detail=true %}{% include "_decide.html" %}{% endwith %}
+{% if not guarded %}{% with next=next or '/ui', in_detail=true %}{% include "_decide.html" %}{% endwith %}{% endif %}
 </div>
 </details>
 <form method="post" action="/ui/requests/{{ req.id }}/decide" class="tile-quick">
 <input type="hidden" name="next" value="{{ next or '/ui' }}">
-{% if req.detail.checkout %}<a class="btn ok sm" href="/ui/requests/{{ req.id }}">Review priced order</a>
+{% if guarded %}<a class="btn ok sm" href="/ui/requests/{{ req.id }}">Review with passkey</a>
+{% elif req.detail.checkout %}<a class="btn ok sm" href="/ui/requests/{{ req.id }}">Review priced order</a>
 {% elif ops|length > 1 %}<a class="btn ok sm" href="/ui/requests/{{ req.id }}">Review {{ ops|length }} operations</a>
 {% elif req.patterns|length > 2 %}<a class="btn ok sm" href="/ui/requests/{{ req.id }}">Review {{ req.patterns|length }} permission patterns</a>
 {% elif 'shopping20' in permitted %}<button class="btn ok sm" name="scope" value="shopping20">Shop for 20 minutes</button>

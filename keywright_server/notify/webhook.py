@@ -48,9 +48,11 @@ class WebhookNotifier(Notifier):
         if self.config.get("auth_header"):
             headers["Authorization"] = self.config["auth_header"]
         if self.config.get("format") == "ntfy":
-            # ntfy rejects the whole message with a 400 when it carries more than three actions.
-            shown = self.capped([s for s in buttons if s in links])
-            actions = ", ".join(f"view, {SCOPE_LABELS[s]}, {links[s]}" for s in shown)
+            # ntfy separates actions with semicolons and fields (including labels) with commas.
+            labels = {**SCOPE_LABELS, "path15": "This path (15 min)", "review": "Review with passkey"}
+            choices = ["review", "deny"] if "review" in links else buttons
+            shown = self.capped([s for s in choices if s in links])
+            actions = "; ".join(f"view, {labels[s]}, {links[s]}" for s in shown)
             headers.update({"Title": title, "Actions": actions, "Tags": "lock"})
             payload = body.encode()
             async with httpx.AsyncClient(timeout=10) as c:

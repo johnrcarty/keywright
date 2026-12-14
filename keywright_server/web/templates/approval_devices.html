@@ -3,7 +3,7 @@
 <h1>Approval passkeys</h1>
 <div class="card">
 <p>Register a passkey on a trusted device you control, separate from the agent. You’ll still sign in to Keywright to review requests. Your device verifies you for each passkey decision.</p>
-<p class="help">A passkey may sync between devices. Revoking it here disables all copies for new decisions. It does not revoke existing grants or replace other approval methods.</p>
+<p class="help">Revoking a passkey disables all synced copies. It does not revoke grants or turn off protection. Without an active passkey you cannot approve guarded requests.</p>
 <button type="button" class="btn p" data-passkey="pair">Register a passkey</button>
 <p role="status" id="passkey-status"></p>
 </div>
@@ -12,5 +12,18 @@
 <div class="card row"><div class="grow"><code>{{ device.id }}</code><div class="small mut">Registered {{ device.created_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC</div></div>
 <form method="post" action="/ui/approval-devices/{{ device.id }}/revoke"><button class="btn bad" onclick="return confirm('Revoke this passkey and all synced copies?')">Revoke</button></form></div>
 {% else %}<p>No passkeys registered.</p>{% endfor %}
+<h2>Require a passkey by connection</h2>
+<p>Off by default. When enabled, new approvals and every new LLM lease require a passkey. You can still deny without one.</p>
+<p class="help">Rules, open defaults and existing grants or leases keep working. For a prompt on each new operation, also choose “Ask for approval” and remove standing access.</p>
+{% for res in resources %}
+<form id="{{ res.id }}" method="post" class="card row" action="/ui/approval-devices/resources/{{ res.id }}">
+<div class="grow"><code>{{ res.path_prefix }}</code> · <strong>{{ 'Required' if res.require_passkey else 'Off' }}</strong></div>
+{% if res.require_passkey %}
+<button class="btn" name="required" value="off" aria-label="Disable for {{ res.path_prefix }}">Disable</button>
+{% else %}
+<button class="btn" name="required" value="on" aria-label="Enable for {{ res.path_prefix }}" {% if not devices %}disabled{% endif %}>Enable</button>
+{% endif %}
+</form>
+{% else %}<p>No connections yet.</p>{% endfor %}
 {% endblock %}
 {% block scripts %}<script src="/assets/approval_devices.js"></script>{% endblock %}

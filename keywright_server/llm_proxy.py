@@ -9,8 +9,8 @@ The decision is the same as for a shell command (deny rule, active lease, allow 
 default), and a call nobody has approved yet asks the human and waits, exactly like `ssh_run`.
 The body and the response pass through untouched, streamed; only the credential changes hands.
 A lease's key is the one minted at approval. Standing access (an allow rule or an open default)
-gets a key too, minted on first use with the gateway's per-lease ceiling and renewed hourly, so
-"always allow" still never means "unlimited"."""
+normally gets an hourly key with the gateway's per-lease ceiling. Passkey-protected gateways
+keep active keys until expiry but require human approval for each new lease."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from keywright.patterns import model_segment
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from . import approvals, audit, llm, policy
 from .config import settings
@@ -148,7 +148,7 @@ async def _key_for(db, agent: Agent, res: Resource, sid: str | None, model: str 
     """The key this call goes upstream with, or the JSON error explaining why there is none."""
     if model is None:
         # /v1/models and friends: any active lease will do; LiteLLM answers for that key's models.
-        # A chat UI lists models before its first call, so standing access mints its key here too.
+        # A chat UI lists models before its first call. Only unguarded gateways can mint here.
         keys = await _active_keys(db, agent, res)
         if keys:
             return keys[0], None
@@ -161,11 +161,23 @@ async def _key_for(db, agent: Agent, res: Resource, sid: str | None, model: str 
     pattern = f"llm/{res.name}/model/{model_segment(model)}"
     operation = {"resource_id": res.id, "gateway": res.name, "model": model}
     v = await policy.evaluate(db, agent, sid, [pattern], consume=False, operation=operation)
+    if v.allowed and not v.matched[pattern].startswith("grant:"):
+        try:
+            return await _standing_key(db, agent, res, sid, model), None
+        except NoStandingAccess:
+            # Standing permission alone cannot start a lease on a passkey-protected gateway.
+            v = policy.Verdict(missing=[pattern])
+        except llm.GatewayError as e:
+            await audit.record(db, tool="llm.call", decision="error", agent=agent, session_id=sid,
+                               patterns=[pattern], detail={"gateway": res.name, "model": model, "error": str(e)})
+            return None, _error(503, "gateway_refused", f"The gateway would not mint a key: {e}")
     if not v.allowed:
         if v.status == "deny":
             await audit.record(db, tool="llm.call", decision="deny", agent=agent, session_id=sid,
                                patterns=[pattern], detail={"gateway": res.name, "model": model})
             return None, _error(403, "denied", f"A standing deny rule covers {model}.")
+        # An explicit rule can cover a model on a locked gateway. The decision
+        # rechecks that rule before a guarded lease is minted.
         if v.status == "locked":
             await audit.record(db, tool="llm.call", decision="locked", agent=agent, session_id=sid,
                                patterns=[pattern], detail={"gateway": res.name, "model": model})
@@ -205,12 +217,7 @@ async def _key_for(db, agent: Agent, res: Resource, sid: str | None, model: str 
         # Every lease is minted with its key; a lease without one is a bug or a hand-inserted grant.
         log.error("grant %s allows %s but has no LiteLLM key", grant_id, pattern)
         return None, _error(503, "no_key", "This lease has no gateway key; revoke it and approve again.")
-    try:
-        return await _standing_key(db, agent, res, sid, model), None
-    except llm.GatewayError as e:
-        await audit.record(db, tool="llm.call", decision="error", agent=agent, session_id=sid,
-                           patterns=[pattern], detail={"gateway": res.name, "model": model, "error": str(e)})
-        return None, _error(503, "gateway_refused", f"The gateway would not mint a key: {e}")
+    return None, _error(403, "no_lease", f"No active lease on {res.name}; retry the model request.")
 
 
 def _wait_seconds(headers: dict[str, str]) -> int:
@@ -222,25 +229,33 @@ def _wait_seconds(headers: dict[str, str]) -> int:
 
 async def _active_keys(db, agent: Agent, res: Resource) -> list[LlmKey]:
     at = now()
-    rows = (await db.execute(select(LlmKey).where(
+    rows = (await db.execute(select(LlmKey).execution_options(populate_existing=True).where(
         LlmKey.agent_id == agent.id, LlmKey.resource_id == res.id, LlmKey.revoked_at.is_(None))
         .order_by(LlmKey.created_at.desc()))).scalars().all()
     return [k for k in rows if k.is_active(at)]
 
 
 class NoStandingAccess(Exception):
-    """No allow rule or open default reaches any model on this gateway for this agent."""
+    """Standing access cannot supply a key for this agent on this gateway."""
 
 
 async def _standing_key(db, agent: Agent, res: Resource, sid: str | None, model: str | None) -> LlmKey:
     """The one key an agent's standing access on a gateway runs on: every model an allow rule or the
     open default reaches, the gateway's per-lease ceiling, an hour at a time. Reused while it has
-    at least ten minutes left, so a long conversation does not mint a key per call."""
+    more than ten minutes left, or until expiry when a new lease requires a passkey."""
+    async def reusable(min_remaining: timedelta) -> LlmKey | None:
+        for k in await _active_keys(db, agent, res):
+            if (not k.grant_ids and (model is None or model in (k.models or [])) and k.expires_at
+                    and k.expires_at > now() + min_remaining):
+                return k
+        return None
+
+    guarded = await db.scalar(select(Resource.require_passkey).where(Resource.id == res.id))
+    if existing := await reusable(timedelta() if guarded else timedelta(minutes=10)):
+        return existing
+    if guarded is not False:
+        raise NoStandingAccess(res.name)
     at = now()
-    for k in await _active_keys(db, agent, res):
-        if (not k.grant_ids and (model is None or model in (k.models or [])) and k.expires_at
-                and k.expires_at - at > timedelta(minutes=10)):
-            return k
     models = []
     for m, path in llm.model_paths(res).items():
         v = await policy.evaluate(db, agent, sid, [path], consume=False,
@@ -257,6 +272,17 @@ async def _standing_key(db, agent: Agent, res: Resource, sid: str | None, model:
     expires = at + STANDING_TTL
     limits = llm.limits_of(res.config)
     await llm.ensure_user(res.config, agent)
+    # Setup crosses the network. Recheck at mint time and serialize with guard changes
+    # through commit, including on SQLite where SELECT FOR UPDATE has no effect.
+    unguarded = await db.execute(update(Resource).where(
+        Resource.id == res.id, Resource.kind == "llm", Resource.name == res.name,
+        Resource.require_passkey.is_(False),
+    ).values(require_passkey=Resource.require_passkey).execution_options(synchronize_session=False))
+    if unguarded.rowcount != 1:
+        await db.commit()  # release SQLite's write lock before requesting approval
+        if existing := await reusable(timedelta()):  # guard enabled during early renewal
+            return existing
+        raise NoStandingAccess(res.name)
     alias = f"kw:{agent.name}:standing:{res.name}:{int(at.timestamp())}"[:100]
     key = await llm.generate_key(res.config, agent, models, expires, limits, alias,
                                  {"agent": agent.name, "standing": True, "models": models})

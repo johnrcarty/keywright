@@ -143,11 +143,37 @@ async def test_ntfy_never_gets_more_than_three_actions(_data_dir):
     agent = Agent(id="agt_1", name="agent", token_hash="x")
     req = AccessRequest(id="req_1", agent_id=agent.id, patterns=["ssh/box/exec/ls"], reason="inspect",
                         detail={}, created_at=now())
-    scopes = ["once", "session", "ttl15", "ttl30", "ttl", "deny"]
+    scopes = ["once", "path15", "session", "ttl15", "ttl30", "ttl", "deny"]
     links = {s: f"http://gk.test/d/{s}" for s in scopes}
     await WebhookNotifier({"url": "http://ntfy.test/gk", "format": "ntfy"}).send(req, agent, links, scopes)
-    actions = route.calls.last.request.headers["Actions"].split(", view, ")
-    assert len(actions) == 3 and actions[-1].startswith("Deny, ")
+    assert route.calls.last.request.headers["Actions"].split("; ") == [
+        "view, Allow once, http://gk.test/d/once",
+        "view, This path (15 min), http://gk.test/d/path15",
+        "view, Deny, http://gk.test/d/deny",
+    ]
+
+
+@respx.mock
+async def test_ntfy_guarded_request_only_offers_unsigned_review_and_signed_deny(db, agent):
+    from keywright_server import approvals
+    from keywright_server.models import Resource
+    from keywright_server.notify.manager import NotifierManager
+    from keywright_server.notify.webhook import WebhookNotifier
+
+    route = respx.post("http://ntfy.test/gk").respond(200)
+    manager = NotifierManager()
+    manager.active = WebhookNotifier({"url": "http://ntfy.test/gk", "format": "ntfy"})
+    db.add(Resource(kind="ssh", name="box", require_passkey=True))
+    await db.commit()
+    req = await approvals.create(db, agent, "sid", ["ssh/box/exec/ls"], "inspect", notify=False)
+    await manager.notify_request(req, agent)
+
+    actions = route.calls.last.request.headers["Actions"].split("; ")
+    assert len(actions) == 2
+    assert actions[0] == f"view, Review with passkey, http://gk.test/ui/requests/{req.id}"
+    prefix, token = actions[1].split("/d/")
+    assert prefix == "view, Deny, http://gk.test"
+    assert approvals.parse_decision_token(token) == (req.id, "deny")
 
 
 @respx.mock

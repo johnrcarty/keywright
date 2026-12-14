@@ -15,7 +15,11 @@
 <tr role="row"><th scope="row" role="rowheader">Permission patterns</th><td role="cell">{% include "_patterns.html" %}</td></tr>
 </tbody></table>
 {% if req.detail.checkout or req.detail.shopping_session %}</details>{% endif %}
-{% if passkey_reviews %}
+{% if guarded %}
+<h2>Passkey required</h2>
+{% if passkeys_enabled %}<p>Choose the scope, then review and confirm with your passkey. Denial needs no passkey.</p>
+{% else %}<p>Passkey verification is unavailable on this broker. Approval is blocked. You can still deny this request.</p>{% endif %}
+{% elif passkey_reviews %}
 <h2>Confirm with a passkey</h2>
 <div class="row">
 <a class="btn" href="/ui/requests/{{ req.id }}/confirm/once">Review allow once with passkey</a>

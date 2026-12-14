@@ -25,11 +25,12 @@ from datetime import datetime
 from typing import Any
 
 import httpx
-from keywright.patterns import model_segment
+from keywright.patterns import matches, model_segment
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import audit
+from .access import operation_matches, target_of
 from .models import Agent, Grant, LlmKey, Resource, now
 
 log = logging.getLogger(__name__)
@@ -65,9 +66,7 @@ def model_paths(res: Resource) -> dict[str, str]:
 
 def models_for(res: Resource, patterns: list[str]) -> list[str]:
     """The gateway's models a set of approved patterns reaches. Patterns are matched by the model
-    segment, so `llm/gw/model/*` or `llm/gw` reach every model and a literal reaches one."""
-    from keywright.patterns import matches
-
+    segment, so `llm/gw/model/*` or `llm/gw` reach every model. Names can share a segment."""
     return [m for m, path in model_paths(res).items() if any(matches(p, path) for p in patterns)]
 
 
@@ -214,6 +213,18 @@ def llm_grants(grants: list[Grant]) -> list[Grant]:
     return [g for g in grants if g.pattern.split("/", 1)[0] == "llm"]
 
 
+def _models_for_grants(res: Resource, grants: list[Grant]) -> list[str]:
+    """One grant must cover both the normalized path and the concrete model name."""
+    target = target_of(res)
+    models = []
+    for model, path in model_paths(res).items():
+        operation = {**target, "model": model}
+        if any(matches(g.pattern, path) and operation_matches(g.constraints, operation, for_allow=True)
+               for g in grants):
+            models.append(model)
+    return models
+
+
 async def mint_for_grants(db: AsyncSession, agent: Agent, grants: list[Grant], *, request_id: str | None,
                           reason: str = "") -> list[LlmKey]:
     """One virtual key per gateway for the LLM grants of one approval. Added to `db` but not
@@ -236,7 +247,7 @@ async def mint_for_grants(db: AsyncSession, agent: Agent, grants: list[Grant], *
             if not enforces_budgets(health):
                 raise GatewayError(f"{name}: LiteLLM reports its database {health['db']!r}; budgets would not be "
                                    "enforced, so no key is minted. Connect the database and decide again.")
-            models = models_for(res, [g.pattern for g in members])
+            models = _models_for_grants(res, members)
             if not models:
                 raise GatewayError(f"{name}: none of the gateway's models match; refresh the model list on the "
                                    "resource page (Test connection)")
@@ -277,12 +288,16 @@ async def revoke_for_grants(db: AsyncSession, grant_ids: list[str], *, via: str 
     for row in rows:
         res = await db.get(Resource, row.resource_id)
         remaining_ids = [g for g in (row.grant_ids or []) if g not in wanted]
-        remaining = (await db.execute(select(Grant).where(Grant.id.in_(remaining_ids), Grant.revoked_at.is_(None)))
-                     ).scalars().all() if remaining_ids else []
+        candidates = await db.scalars(select(Grant).where(
+            Grant.id.in_(remaining_ids), Grant.revoked_at.is_(None))) if remaining_ids else []
+        at = now()
+        remaining = [g for g in candidates if g.is_active(at, g.session_id)]
         outcome = "revoked"
         try:
             if remaining and res is not None:
-                keep = models_for(res, [g.pattern for g in remaining])
+                # A refreshed gateway may offer new matches, but a lease can only shrink.
+                allowed = set(_models_for_grants(res, remaining))
+                keep = [m for m in (row.models or []) if m in allowed]
                 if keep:
                     await update_key_models(res.config, row.key, keep)
                     row.models, row.grant_ids = keep, [g.id for g in remaining]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 import struct
@@ -9,7 +10,7 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric import ec
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request
 from fido2.cose import ES256
 from fido2.server import Fido2Server, reject_cross_origin
 from fido2.utils import websafe_decode, websafe_encode
@@ -22,10 +23,13 @@ from fido2.webauthn import (
     ResidentKeyRequirement,
     UserVerificationRequirement,
 )
+from keywright.hazards import blocks
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
-from .. import approvals, audit
+from .. import approvals, audit, events, llm
+from ..access import binds_exactly, hazard_level
+from ..config import settings
 from ..db import session
 from ..mcp_server import _run_operation
 from ..models import AccessRequest, ApprovalCeremony, ApprovalDevice, Resource, now
@@ -120,7 +124,27 @@ def _credential(device):
 @router.get(DEVICES)
 async def devices(request: Request):
     async with session() as db:
-        return render(request, "approval_devices.html", devices=await _active(db, request))
+        resources = list(await db.scalars(select(Resource).order_by(Resource.kind, Resource.name)))
+        return render(request, "approval_devices.html", devices=await _active(db, request), resources=resources)
+
+
+@router.post(DEVICES + "/resources/{rid}")
+async def set_guard(request: Request, rid: str, required: str = Form(...)):
+    if required not in ("on", "off"):
+        raise HTTPException(400, "Choose whether to require a passkey.")
+    enable = required == "on"
+    async with session() as db:
+        if enable and not await _active(db, request):
+            raise HTTPException(409, "Register a passkey first.")
+        resource = await db.scalar(update(Resource).where(
+            Resource.id == rid, Resource.require_passkey.is_(not enable),
+        ).values(require_passkey=enable).returning(Resource))
+        if resource is None:
+            raise HTTPException(409, "Connection changed. Reload the page.")
+        await audit.record(db, tool="approval_guard", decision="enabled" if enable else "disabled",
+                           detail={"resource_id": resource.id, "resource": resource.path_prefix})
+        events.publish("resync")
+        return redirect(DEVICES + "#" + rid, "Passkey requirement updated.")
 
 
 @router.post(DEVICES + "/begin")
@@ -211,8 +235,7 @@ async def _eligible_target(db, req):
         return None
     if not isinstance(host, str) or not host or not 1 <= port <= 65535:
         return None
-    destination = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
-    return resource, destination
+    return resource
 
 
 async def offer_reviews(db, request, req):
@@ -221,35 +244,92 @@ async def offer_reviews(db, request, req):
             and bool(await _active(db, request)))
 
 
-async def _review(db, rid, choice):
-    req = await db.get(AccessRequest, rid, populate_existing=True)
-    target = await _eligible_target(db, req)
-    if choice not in ("once", "deny") or target is None:
-        raise HTTPException(409, "Use the standard Keywright review for this request.")
-    # The admin can edit a resource's destination without changing its ID.
-    resource, destination = target
-    endpoint = [resource.config.get(k) for k in ("host", "port", "user", "host_key", "key_path")]
+@router.post("/ui/requests/{rid}/review")
+async def choose_review(rid: str, scope: str = Form(...), allow_scope: str = Form(""),
+                        extent: str = Form(...)):
+    # The choice is only a navigation intent. GET shows the actual scope before WebAuthn.
+    choice = allow_scope if scope == "allow" else scope
+    if choice not in approvals.SCOPES or extent not in ("exact", "patterns"):
+        raise HTTPException(400, "Invalid decision options.")
+    return redirect(f"/ui/requests/{rid}/confirm/{choice}?extent={extent}")
+
+
+def _display_target(resource, patterns):
+    # Paths, user info, headers and query strings can contain credentials.
+    config = resource.config
+    item = {"name": resource.path_prefix, "guarded": resource.require_passkey}
+    if resource.kind == "ssh":
+        host = config.get("host") or ""
+        if host:
+            host = f"[{host}]" if ":" in host else host
+            item["endpoint"] = f"{host}:{config.get('port') or 22}"
+    elif config.get("url"):
+        url = urlsplit(config["url"])
+        if url.hostname:
+            host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+            item["endpoint"] = f"{url.scheme}://{host}" + (f":{url.port}" if url.port else "")
+    if resource.kind == "llm":
+        item.update(models=llm.models_for(resource, patterns), limits=llm.limits_of(config))
+    return item
+
+
+async def _review(db, rid, choice, extent, *, finishing=False):
+    # SQLite already holds the credential write lock on finish. On row-locking
+    # databases keep the reviewed request and its targets stable through issuance.
+    req = await db.get(AccessRequest, rid, populate_existing=True,
+                       with_for_update={"of": AccessRequest} if finishing else None)
+    unavailable = HTTPException(409, "This choice is unavailable. Review the request in Keywright.")
+    if (not req or req.status != "pending" or not req.expires_at or req.expires_at <= now()
+            or not req.patterns or choice not in approvals.offered_scopes(req, approvals.SCOPES)
+            or choice in ("deny_always", "path15")):
+        raise unavailable
+    targets = approvals.request_targets(req.patterns, req.detail)
+    query = select(Resource).where(approvals.target_filter(targets)).order_by(Resource.id)
+    if finishing:
+        query = query.with_for_update(read=True)
+    resources = list(await db.scalars(query.execution_options(populate_existing=True)))
+    if not targets <= {name for res in resources for name in (res.id, res.path_prefix)}:
+        raise unavailable
+    guarded = any(r.require_passkey for r in resources)
+    # Keep the optional, unguarded pilot narrow, including its SSH safety checks.
+    if not guarded and (extent is not None or choice not in ("once", "deny") or not await _eligible_target(db, req)):
+        raise unavailable
+    exact = binds_exactly(req.detail)
+    if (extent not in (None, "exact", "patterns") or (extent == "exact" and not exact)
+            or (extent == "patterns" and (req.detail.get("checkout") or req.detail.get("shopping_session")
+                                          or blocks(hazard_level(req.detail))))):
+        raise unavailable
+    selected = extent or ("exact" if exact else "patterns")
+    # Bind every target, including model list, budget and hidden endpoint configuration.
+    # A keyed digest avoids exposing an offline oracle for secret fields.
+    endpoints = [[r.id, r.path_prefix, r.default_mode, r.require_passkey, r.config] for r in resources]
     reviewed = [req.id, req.agent_id, req.agent.name, req.session_id, req.reason, req.patterns,
-                req.detail, req.semantic, req.created_at.isoformat(), req.expires_at.isoformat(), choice, endpoint]
-    revision = hashlib.sha256(json.dumps(reviewed, sort_keys=True, allow_nan=False).encode()).hexdigest()
-    return req, revision, destination
+                req.detail, req.semantic, req.created_at.isoformat(), req.expires_at.isoformat(), choice, selected,
+                endpoints, settings.session_grant_ttl_s]
+    try:
+        displayed = [_display_target(res, req.patterns) for res in resources]
+        payload = json.dumps([reviewed, displayed], sort_keys=True, allow_nan=False).encode()
+    except (ValueError, TypeError, RecursionError):
+        raise unavailable from None
+    revision = hmac.new(settings.secret_key(), b"approval-review:v2:" + payload, hashlib.sha256).hexdigest()
+    return req, revision, {"targets": displayed, "guarded": guarded, "extent": selected}
 
 
 @router.get(CONFIRM)
-async def review(request: Request, rid: str, choice: str):
+async def review(request: Request, rid: str, choice: str, extent: str | None = None):
     async with session() as db:
         try:
-            req, revision, destination = await _review(db, rid, choice)
+            req, revision, context = await _review(db, rid, choice, extent)
         except HTTPException as exc:
             return redirect(f"/ui/requests/{rid}", exc.detail)
         return render(request, "approval_confirm.html", req=req, choice=choice, revision=revision,
-                      destination=destination, paired=bool(await _active(db, request)))
+                      paired=bool(await _active(db, request)), **context)
 
 
 @router.post(CONFIRM + "/begin")
-async def confirm_begin(request: Request, rid: str, choice: str):
+async def confirm_begin(request: Request, rid: str, choice: str, extent: str | None = None):
     async with session() as db:
-        _, revision, _ = await _review(db, rid, choice)
+        _, revision, _ = await _review(db, rid, choice, extent)
         if request.headers.get("x-review-revision") != revision:
             raise HTTPException(409, "The request changed. Review it again.")
         devices = await _active(db, request)
@@ -259,13 +339,13 @@ async def confirm_begin(request: Request, rid: str, choice: str):
             [_credential(d) for d in devices], user_verification=UV,
         )
         state.update(revision=revision, devices=[d.id for d in devices])
-        return await _begin(db, request, [rid, choice], options, state)
+        return await _begin(db, request, [rid, choice, extent], options, state)
 
 
 @router.post(CONFIRM + "/finish")
-async def confirm_finish(request: Request, rid: str, choice: str):
+async def confirm_finish(request: Request, rid: str, choice: str, extent: str | None = None):
     async with session() as db:
-        state, proof = await _consume(db, request, [rid, choice])
+        state, proof = await _consume(db, request, [rid, choice, extent])
         devices = [d for d in await _active(db, request) if d.id in state["devices"]]
         try:
             response = AuthenticationResponse.from_dict(proof)
@@ -287,11 +367,12 @@ async def confirm_finish(request: Request, rid: str, choice: str):
         ).values(counter=counter).returning(ApprovalDevice.id))
         if not claimed:
             raise HTTPException(409, "The passkey changed. Review again.")
-        _, revision, _ = await _review(db, rid, choice)
+        _, revision, _ = await _review(db, rid, choice, extent, finishing=True)
         if revision != state["revision"]:
             raise HTTPException(409, "The request changed. Review it again.")
         try:
-            req, applied = await approvals.decide_with_outcome(db, rid, choice, via=f"passkey:{claimed}")
+            req, applied = await approvals.decide_with_outcome(db, rid, choice, via="ui", extent=extent,
+                                                               verified_device=device)
         except (ValueError, LookupError):
             raise HTTPException(409, "Decision unavailable. Review the request in Keywright.") from None
         if not applied:

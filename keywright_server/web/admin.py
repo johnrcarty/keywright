@@ -180,12 +180,21 @@ async def _pending_proposals(db, revision_id: str | None = None) -> list[dict[st
             for rev, doc, res, agent_name in (await db.execute(query)).all()]
 
 
+async def _guarded_requests(db, requests) -> set[str]:
+    if not requests:
+        return set()
+    rows = await db.execute(select(Resource.id, Resource.kind, Resource.name).where(Resource.require_passkey))
+    guarded = {key for rid, kind, name in rows for key in (rid, f"{kind}/{name}")}
+    return {req.id for req in requests if guarded.intersection(approvals.request_targets(req.patterns, req.detail))}
+
+
 async def _waiting(db) -> dict[str, Any]:
     """What is waiting on the human right now: the live region of the dashboard."""
     pending = (await db.execute(
         select(AccessRequest).where(AccessRequest.status == "pending").order_by(desc(AccessRequest.created_at))
     )).scalars().all()
-    return {"pending": list(pending), "proposals": await _pending_proposals(db),
+    return {"pending": list(pending), "guarded_ids": await _guarded_requests(db, pending),
+            "proposals": await _pending_proposals(db),
             "nudges": await nudges.open_nudges(db)}
 
 
@@ -254,7 +263,8 @@ async def _live_payload(db, event: dict[str, Any]) -> dict[str, Any] | None:
         req = await db.get(AccessRequest, event["id"])
         if req is None or req.status != "pending":
             return None  # decided or expired between the publish and here; its own event follows
-        return {**event, "counts": counts, "html": _render("_request_card.html", req=req)}
+        return {**event, "counts": counts, "html": _render("_request_card.html", req=req,
+                                                           guarded_ids=await _guarded_requests(db, [req]))}
     if kind == "nudge.created":
         nudge = await db.get(Nudge, event["id"])
         if nudge is None or not nudge.open:
@@ -387,6 +397,7 @@ async def approvals_page(request: Request, tab: str = "pending", agent: str = ""
         rows = list(await db.scalars(query.order_by(AccessRequest.created_at.desc(), AccessRequest.id)
                                     .offset((page - 1) * 25).limit(25)))
         history = await access_view.history_summaries(db, rows) if tab == "history" else []
+        guarded_ids = await _guarded_requests(db, rows) if tab == "pending" else set()
     active_agents = overview["access_agents"]
     if agent:
         active_agents = [entry for entry in active_agents if entry["agent"].id == agent]
@@ -397,7 +408,7 @@ async def approvals_page(request: Request, tab: str = "pending", agent: str = ""
         rows, history, active_agents = [], [], []
     current_url = "/ui/approvals?" + urlencode({**filters, "page": page})
     return render(request, "approvals.html", tab=tab, filters=filters, error=error, counts=counts,
-                  agents=agents, resources=resources, rows=rows, history_rows=history,
+                  agents=agents, resources=resources, rows=rows, history_rows=history, guarded_ids=guarded_ids,
                   access_agents=active_agents, pending_ids=pending_ids, page=page, pages=pages, total=total or 0,
                   previous_url="/ui/approvals?" + urlencode({**filters, "page": page - 1}),
                   next_url="/ui/approvals?" + urlencode({**filters, "page": page + 1}),
@@ -429,12 +440,14 @@ async def request_detail(request: Request, rid: str):
         timeline = [e for e in events if (e.detail or {}).get("request_id") == rid
                     or rid in ((e.detail or {}).get("request_ids") or [])
                     or refs.intersection(((e.detail or {}).get("matched") or {}).values())]
+        guarded = req.status == "pending" and await approvals.requires_passkey(db, req.patterns, req.detail)
         passkey_reviews = False
-        if _passkeys_enabled(request):
+        enabled = _passkeys_enabled(request)
+        if enabled and not guarded:
             from .approval_devices import offer_reviews
             passkey_reviews = await offer_reviews(db, request, req)
     return render(request, "request_detail.html", req=req, grants=grants, timeline=timeline, rules=rules,
-                  passkey_reviews=passkey_reviews)
+                  passkey_reviews=passkey_reviews, guarded=guarded, passkeys_enabled=enabled)
 
 
 @router.post("/ui/requests/{rid}/decide", dependencies=[Depends(auth.require_admin)])
@@ -466,13 +479,14 @@ async def decision_page(request: Request, token: str):
     rid, scope = parsed
     async with session() as db:
         req = await db.get(AccessRequest, rid)
+        guarded = req and scope != "deny" and await approvals.requires_passkey(db, req.patterns, req.detail)
     if req is None:
         return render(request, "decision.html", error="No such request.")
     # The signed path shortcut approves the pattern, not the displayed file digest.
     return render(request, "decision.html", req=req, scope=scope, token=token,
                   scope_labels={**approvals.SCOPE_LABELS, "path15": "Allow any contents at this path for 15 minutes"},
                   binds_exactly=lambda detail: scope != "path15" and binds_exactly(detail),
-                  unavailable=scope not in approvals.offered_scopes(req))
+                  guarded=guarded, unavailable=scope not in approvals.offered_scopes(req))
 
 
 @router.post("/d/{token}")
@@ -859,6 +873,7 @@ async def resource_edit(request: Request, rid: str):
     if res.config.get("adapter") == "knowledge":
         return redirect("/ui/knowledge?collection=" + res.id)
     return render(request, "resource_form.html", res=res, kind=res.kind, keys_dir=settings.keys_dir,
+                  passkeys_enabled=_passkeys_enabled(request),
                   email_providers=email_providers.PROVIDERS, mailboxes=mailboxes,
                   preset=integrations.for_resource(res),
                   inventory_asset=asset,

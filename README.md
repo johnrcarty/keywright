@@ -119,6 +119,8 @@ Never point test configuration at a production database.
   locations, project boards, All tasks and Needs you views.
 - [Feature and configuration reference](docs/FEATURES.md): permissions, notifications,
   LLM gateways, OIDC, inventory, shared knowledge and result inspection.
+- [Approval passkeys](docs/HERMES_APPROVALS.md#what-the-connection-guard-protects): optional
+  per-connection protection for SSH, MCP and LLM approvals, off by default.
 - [Deployment guide](deploy/README.md): base stack, optional LLM/knowledge services and
   a disposable VM acceptance checklist.
 - [Project email](docs/PROJECT_EMAIL.md): create project mailboxes and read them through `kw`

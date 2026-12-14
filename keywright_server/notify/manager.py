@@ -50,14 +50,19 @@ class NotifierManager:
     async def notify_request(self, req: AccessRequest, agent: Agent) -> None:
         if not self.active:
             return
-        from ..approvals import decision_links, offered_scopes
+        from ..approvals import decision_links, offered_scopes, public_url, requires_passkey
 
-        scopes = offered_scopes(req)
+        async with session() as db:
+            guarded = await requires_passkey(db, req.patterns, req.detail)
+        scopes = ("deny",) if guarded else offered_scopes(req)
         links = decision_links(req.id, scopes)
         try:
             buttons = ["shopping20", "deny"] if req.detail.get("shopping_session") else [b for b in self.buttons if b in scopes]
             if req.detail.get("checkout"):
                 buttons = ["once", "deny"]
+            if guarded:
+                links["review"] = f"{public_url()}/ui/requests/{req.id}"
+                buttons = ["deny"]
             await self.active.send(req, agent, links, buttons)
             self.last_error = ""
         except Exception as e:

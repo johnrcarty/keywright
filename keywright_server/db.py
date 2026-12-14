@@ -54,6 +54,7 @@ async def init_db() -> None:
         from .knowledge_index import init_local
         await conn.run_sync(init_local)
         await conn.run_sync(_upgrade_access_columns)
+        await conn.run_sync(_upgrade_resource_guard)
         await conn.run_sync(_upgrade_discovery_columns)
         await conn.run_sync(_upgrade_repository_columns)
         await conn.run_sync(_relocate_key_paths)
@@ -88,6 +89,11 @@ def _upgrade_access_columns(conn) -> None:
         if column not in columns:
             column_type = "VARCHAR" if column == "request_id" else "JSON"
             conn.execute(text(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {column_type}'))
+
+
+def _upgrade_resource_guard(conn) -> None:
+    if "require_passkey" not in {c["name"] for c in inspect(conn).get_columns("resources")}:
+        conn.execute(text("ALTER TABLE resources ADD COLUMN require_passkey BOOLEAN NOT NULL DEFAULT FALSE"))
 
 
 def _upgrade_discovery_columns(conn) -> None:
